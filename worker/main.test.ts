@@ -10,6 +10,7 @@ import {
   parseBotList,
   parseInstalledAgents,
   parseWorktreePs,
+  resolveOrcaCliCommand,
   type CliRunner
 } from './orca-cli'
 import { createSkillSyncService } from './skill-sync'
@@ -163,6 +164,104 @@ describe('orca-cli parsers', () => {
     assert.equal(takeovers[0].originParentWorktreeId, 'repo-1::/work/demo')
     assert.equal(takeovers[0].source, 'discovered')
     assert.deepEqual(takeovers[0].childWorktreeIds, ['repo-1::/work/demo-ml-claude-1'])
+  })
+
+  test('resolveOrcaCliCommand respects ORCA_CLI_COMMAND, Windows .exe/.cmd priority, and Linux orca-ide', () => {
+    // 1. Explicit ORCA_CLI_COMMAND wins over everything
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: {
+          ORCA_CLI_COMMAND: '  /custom/orca-bin  ',
+          PATH: 'C:\\tools',
+          LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local'
+        },
+        platform: 'win32',
+        existsSync: () => true
+      }),
+      '/custom/orca-bin'
+    )
+
+    // 2. Windows prefers orca.exe on PATH over orca.cmd and LOCALAPPDATA
+    const winPathExe = 'C:\\bin\\orca.exe'
+    const winPathCmd = 'C:\\cmd-first\\orca.cmd'
+    const winStdExe = 'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: {
+          Path: 'C:\\cmd-first;C:\\bin',
+          LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local'
+        },
+        platform: 'win32',
+        existsSync: (p) => p === winPathCmd || p === winPathExe || p === winStdExe
+      }),
+      winPathExe
+    )
+
+    // 3. Windows falls back to %LOCALAPPDATA%\Programs\orca\resources\bin\orca.exe before orca.cmd
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: {
+          PATH: 'C:\\cmd-first',
+          LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local'
+        },
+        platform: 'win32',
+        existsSync: (p) => p === winPathCmd || p === winStdExe
+      }),
+      winStdExe
+    )
+
+    // 4. Windows falls back to orca.cmd on PATH when no orca.exe exists
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: {
+          PATH: 'C:\\cmd-first',
+          LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local'
+        },
+        platform: 'win32',
+        existsSync: (p) => p === winPathCmd
+      }),
+      winPathCmd
+    )
+
+    // 5. Windows falls back to bare 'orca' when nothing matches
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: { PATH: 'C:\\empty' },
+        platform: 'win32',
+        existsSync: () => false
+      }),
+      'orca'
+    )
+
+    // 6. Linux prefers orca-ide on PATH over bare 'orca'
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: { PATH: '/usr/local/bin:/usr/bin' },
+        platform: 'linux',
+        existsSync: (p) => p === '/usr/local/bin/orca-ide' || p === '/usr/bin/orca'
+      }),
+      '/usr/local/bin/orca-ide'
+    )
+
+    // 7. Linux falls back to bare 'orca' when orca-ide is not on PATH
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: { PATH: '/usr/local/bin:/usr/bin' },
+        platform: 'linux',
+        existsSync: (p) => p === '/usr/bin/orca'
+      }),
+      'orca'
+    )
+
+    // 8. macOS returns 'orca'
+    assert.equal(
+      resolveOrcaCliCommand({
+        env: { PATH: '/usr/local/bin' },
+        platform: 'darwin',
+        existsSync: () => true
+      }),
+      'orca'
+    )
   })
 })
 
@@ -445,6 +544,265 @@ describe('worker handlers, commands, events, and skill sync', () => {
     })
     assert.ok(worker.posts.length > postsBefore)
     assert.equal(worker.posts[worker.posts.length - 1].event, 'work.stateChanged')
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('strictly scopes skill sync targets so default sync never writes into Bot folders while explicit bot:/all-bots does', async () => {
+    const fakeHome = makeTempDir('wm-scope-home-')
+    const diskBotDir = path.join(fakeHome, '.orca', 'bots', 'disk-bot')
+    const cliBotDir = path.join(fakeHome, '.orca', 'bots', 'chief-home')
+    fs.mkdirSync(diskBotDir, { recursive: true })
+    fs.mkdirSync(cliBotDir, { recursive: true })
+
+    const cliRunner: CliRunner = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: makeSampleWorktreePsJson(), stderr: '', exitCode: 0 }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: true })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, { cliRunner, skillSync })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+
+    const worker = await mountWorker(testMain, { host })
+
+    // 1. Inspecting targets displays both global and discovered Bot folders
+    const statusBefore = await worker.request('work.skill.status', {})
+    assert.deepEqual(
+      statusBefore.targets.map((t) => t.id),
+      ['agents', 'claude', 'bot:chief-home', 'bot:disk-bot']
+    )
+
+    // 2. Default work.skill.sync (empty input) syncs ONLY agents & claude, NOT Bot folders, and preserves Bot rows
+    const defaultSync = await worker.request('work.skill.sync', {})
+    assert.deepEqual(
+      defaultSync.synced.map((t) => t.id),
+      ['agents', 'claude']
+    )
+    assert.deepEqual(
+      defaultSync.targets?.map((t) => `${t.id}:${t.status}`),
+      [
+        'agents:installed',
+        'claude:installed',
+        'bot:chief-home:missing',
+        'bot:disk-bot:missing'
+      ]
+    )
+    assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', 'work')), false)
+    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work')), false)
+
+    // 3. work-modes.sync-skill command also obeys skillSyncTargets strictly and leaves Bot folders untouched
+    const cmdOut = await worker.command('work-modes.sync-skill')
+    assert.match(String(cmdOut), /~\/\.agents\/skills\/work/)
+    assert.match(String(cmdOut), /~\/\.claude\/skills\/work/)
+    assert.equal(String(cmdOut).includes('bots/'), false)
+    assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', 'work')), false)
+    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work')), false)
+
+    // 4. Explicit bot:<folder> syncs only that specific Bot folder
+    const singleBotSync = await worker.request('work.skill.sync', {
+      targets: ['bot:chief-home']
+    })
+    assert.deepEqual(
+      singleBotSync.synced.map((t) => `${t.id}:${t.status}`),
+      ['bot:chief-home:installed']
+    )
+    assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', 'work', 'SKILL.md')), true)
+    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work')), false)
+
+    // 5. Explicit all-bots syncs all Bot folders (CLI + disk)
+    const allBotsSync = await worker.request('work.skill.sync', {
+      targets: ['all-bots']
+    })
+    assert.deepEqual(
+      allBotsSync.synced.map((t) => `${t.id}:${t.status}`),
+      ['bot:chief-home:installed', 'bot:disk-bot:installed']
+    )
+    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work', 'SKILL.md')), true)
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('work.takeover.return only cascades candidates for the returned task slug and never steals sibling task candidates', async () => {
+    const fakeHome = makeTempDir('wm-cascade-home-')
+    const setCalls: string[][] = []
+
+    const concurrentWorktreePs = JSON.stringify({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: 'folder-workspace',
+            worktreeId: 'folder:bot-home-1',
+            repoId: 'folder-workspace:bots',
+            repo: 'Bots',
+            path: '/home/user/.orca/bots/chief-home',
+            branch: '',
+            isMainWorktree: false,
+            bot: 'chief',
+            botHome: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'chief',
+            address: { worktree: 'folder:bot-home-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo',
+            branch: 'refs/heads/main',
+            isMainWorktree: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'main',
+            address: { worktree: 'id:repo-1::/work/demo' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-task-auth',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-task-auth',
+            branch: 'refs/heads/task/auth',
+            isMainWorktree: false,
+            parentWorktreeId: 'folder:bot-home-1',
+            childWorktreeIds: [],
+            displayName: 'auth',
+            parent: { selector: 'folder:bot-home-1' },
+            address: { worktree: 'id:repo-1::/work/demo-task-auth' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-ml-auth-claude-1',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-ml-auth-claude-1',
+            branch: 'refs/heads/ml/auth/claude-1',
+            isMainWorktree: false,
+            parentWorktreeId: 'folder:bot-home-1',
+            childWorktreeIds: [],
+            displayName: 'auth · claude-1',
+            parent: { selector: 'folder:bot-home-1' },
+            address: { worktree: 'id:repo-1::/work/demo-ml-auth-claude-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-task-cache',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-task-cache',
+            branch: 'refs/heads/task/cache',
+            isMainWorktree: false,
+            parentWorktreeId: 'folder:bot-home-1',
+            childWorktreeIds: [],
+            displayName: 'cache',
+            parent: { selector: 'folder:bot-home-1' },
+            address: { worktree: 'id:repo-1::/work/demo-task-cache' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-ml-cache-codex-1',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-ml-cache-codex-1',
+            branch: 'refs/heads/ml/cache/codex-1',
+            isMainWorktree: false,
+            parentWorktreeId: 'folder:bot-home-1',
+            childWorktreeIds: [],
+            displayName: 'cache · codex-1',
+            parent: { selector: 'folder:bot-home-1' },
+            address: { worktree: 'id:repo-1::/work/demo-ml-cache-codex-1' }
+          }
+        ]
+      }
+    })
+
+    const cliRunner: CliRunner = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: concurrentWorktreePs, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'set') {
+        setCalls.push([...args])
+        return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: false })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, { cliRunner, skillSync })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+
+    const worker = await mountWorker(testMain, { host })
+
+    const res = await worker.request('work.takeover.return', {
+      worktreeId: 'repo-1::/work/demo-task-auth'
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.returnedChildren, 1)
+    assert.equal(setCalls.length, 2)
+    // First call returns task/auth to main
+    assert.ok(setCalls[0].includes('id:repo-1::/work/demo-task-auth'))
+    assert.ok(setCalls[0].includes('id:repo-1::/work/demo'))
+    // Second call cascades ONLY ml/auth/claude-1 under task/auth
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo-ml-auth-claude-1'))
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo-task-auth'))
+    // Must NEVER touch ml/cache/codex-1 or task/cache
+    assert.equal(
+      setCalls.some((call) => call.some((arg) => arg.includes('cache'))),
+      false
+    )
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

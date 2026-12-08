@@ -258,19 +258,28 @@ async function handleOpenWorkspace(workspaceId: string): Promise<void> {
   }
 }
 
-async function handleSyncSkills(): Promise<void> {
-  set(busyAction, 'sync-skills')
+async function handleSyncSkills(actionKey: string, targets?: string[]): Promise<void> {
+  set(busyAction, actionKey)
   set(feedbackAtom, null)
   try {
-    const targets = read(skillTargetsAtom).map((t) => t.id)
-    const fallbackTargets = read(settingsAtom)
-      .skillSyncTargets.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-    const res = await plugin.request('work.skill.sync', {
-      targets: targets.length > 0 ? targets : fallbackTargets
-    })
-    set(skillTargetsAtom, res.synced)
+    const res = await plugin.request('work.skill.sync', targets ? { targets } : {})
+    if (res.targets && res.targets.length > 0) {
+      set(skillTargetsAtom, res.targets)
+    } else {
+      const syncedById = new Map(res.synced.map((item) => [item.id, item]))
+      const current = read(skillTargetsAtom)
+      if (current.length > 0) {
+        const merged = current.map((item) => syncedById.get(item.id) ?? item)
+        for (const item of res.synced) {
+          if (!merged.some((existing) => existing.id === item.id)) {
+            merged.push(item)
+          }
+        }
+        set(skillTargetsAtom, merged)
+      } else {
+        set(skillTargetsAtom, res.synced)
+      }
+    }
     set(feedbackAtom, {
       tone: 'success',
       text: `已同步 /work 技能到 ${res.synced.length} 个目标。`
@@ -597,11 +606,16 @@ function SkillTab() {
   const targets = read(skillTargetsAtom)
   const busy = read(busyAction)
 
+  const customDestTargets = targets
+    .filter((t) => t.id.startsWith('dest:'))
+    .map((t) => t.id)
+  const allSyncTargets = ['all-global', 'all-bots', ...customDestTargets]
+
   return (
     <Stack gap="sm">
       <Card
         title="内置通用 /work 技能同步"
-        description="将插件内置的 /work 技能同步到全局 Agent 技能目录及 Bot 技能目录，在任意对话窗口即可输入 /work。"
+        description="默认仅同步全局目标（由 skillSyncTargets 配置，默认 agents,claude）；也可按需同步全部（含 Bot）或单独同步指定目录。"
       >
         <Stack gap="xs">
           {targets.length === 0 ? (
@@ -619,20 +633,40 @@ function SkillTab() {
                     {target.fileCount > 0 ? `${target.fileCount} 个文件` : '尚未同步'}
                   </Text>
                 </Stack>
-                <Badge tone={skillTone(target.status)}>
-                  {skillStatusLabel(target.status)}
-                </Badge>
+                <Row gap="xs" align="center">
+                  <Badge tone={skillTone(target.status)}>
+                    {skillStatusLabel(target.status)}
+                  </Badge>
+                  {target.status !== 'installed' ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onPress={() => handleSyncSkills(`sync:${target.id}`, [target.id])}
+                    >
+                      {busy === `sync:${target.id}` ? '同步中...' : '同步'}
+                    </Button>
+                  ) : null}
+                </Row>
               </Row>
             ))
           )}
-          <Row justify="start">
+          <Row justify="start" gap="xs" wrap>
             <Button
               tone="accent"
               icon="download"
               disabled={busy !== null}
-              onPress={handleSyncSkills}
+              onPress={() => handleSyncSkills('sync-global')}
             >
-              {busy === 'sync-skills' ? '同步中...' : '同步 /work 技能'}
+              {busy === 'sync-global' ? '同步中...' : '同步全局目标'}
+            </Button>
+            <Button
+              variant="outline"
+              icon="download"
+              disabled={busy !== null}
+              onPress={() => handleSyncSkills('sync-all', allSyncTargets)}
+            >
+              {busy === 'sync-all' ? '同步中...' : '同步全部（含 Bot）'}
             </Button>
           </Row>
         </Stack>

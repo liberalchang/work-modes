@@ -689,19 +689,21 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 
     // Cascade any unremoved child candidate worktrees that were parented under the Bot directly
     let returnedChildren = 0
+    const taskSlug = target?.branch.startsWith('task/')
+      ? target.branch.slice('task/'.length)
+      : null
     const relatedChildren = rawWorktrees.filter((w) => {
       if (w.worktreeId === worktreeId) return false
-      const isDirectBotSibling =
-        Boolean(botWorktreeId) &&
-        w.parentWorktreeId === botWorktreeId &&
-        target?.repoId &&
-        w.repoId === target.repoId &&
-        w.branch.startsWith('ml/')
-      const isListedChildStillUnderBot =
-        Boolean(botWorktreeId) &&
-        w.parentWorktreeId === botWorktreeId &&
-        Boolean(target?.childWorktreeIds.includes(w.worktreeId))
-      return isDirectBotSibling || isListedChildStillUnderBot
+      if (!botWorktreeId || w.parentWorktreeId !== botWorktreeId) return false
+      const isMatchingTaskCandidate =
+        Boolean(taskSlug) &&
+        w.branch.startsWith(`ml/${taskSlug}/`) &&
+        Boolean(target?.repoId) &&
+        w.repoId === target?.repoId
+      const isListedChildStillUnderBot = Boolean(
+        target?.childWorktreeIds.includes(w.worktreeId)
+      )
+      return isMatchingTaskCandidate || isListedChildStillUnderBot
     })
 
     for (const child of relatedChildren) {
@@ -777,24 +779,48 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     return { opened: Boolean(res.opened) }
   })
 
-  orca.panels.handle('work.skill.status', async () => {
-    const settings = await readSettings(orca)
-    const rawWorktrees = await cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
-    const bots = await cli.listBots().catch(() => [] as BotSummary[])
-    const botFolders = enrichBotsWithHomes(bots, rawWorktrees)
+  async function queryKnownBotFoldersAndWorktrees(): Promise<{
+    rawWorktrees: RawWorktreePsEntry[] | null
+    botFolders: string[]
+  }> {
+    const [wtRes, botsRes] = await Promise.allSettled([cli.listWorktrees(), cli.listBots()])
+    const rawWorktrees = wtRes.status === 'fulfilled' ? wtRes.value : null
+    const bots = botsRes.status === 'fulfilled' ? botsRes.value : []
+    const botFolders = enrichBotsWithHomes(bots, rawWorktrees ?? [])
       .map((b) => b.folderName)
       .filter((f): f is string => Boolean(f))
+    return { rawWorktrees, botFolders }
+  }
+
+  orca.panels.handle('work.skill.status', async () => {
+    const settings = await readSettings(orca)
+    const { botFolders } = await queryKnownBotFoldersAndWorktrees()
     return inspectSkills(settings, botFolders)
   })
 
   orca.panels.handle('work.skill.sync', async (input) => {
     const settings = await readSettings(orca)
-    const requested = input.targets && input.targets.length > 0
-      ? input.targets
-      : parseCsv(settings.skillSyncTargets)
-    const result = skillSync.syncTargets(requested.length > 0 ? requested : ['agents', 'claude'])
-    await refreshState({ queryCli: false, broadcast: true })
-    return { synced: result.synced }
+    const configured = parseCsv(settings.skillSyncTargets)
+    const requested =
+      input?.targets && input.targets.length > 0
+        ? input.targets
+        : configured.length > 0
+          ? configured
+          : ['agents', 'claude']
+    const { rawWorktrees, botFolders } = await queryKnownBotFoldersAndWorktrees()
+    const result = skillSync.syncTargets(requested, botFolders)
+    const refreshed = await inspectSkills(settings, botFolders)
+    const storedMap = await readStoredTakeovers()
+    const takeovers = rawWorktrees
+      ? discoverTakeoversFromWorktrees(rawWorktrees, storedMap)
+      : buildFallbackTakeoversFromStorage(storedMap)
+    await updateStatusBar(takeovers)
+    orca.panels.post('work.stateChanged', {
+      takeovers,
+      skillTargets: refreshed.targets,
+      activeWorkspaceId: lastActiveWorkspaceId
+    })
+    return { synced: result.synced, targets: refreshed.targets }
   })
 
   // Register Commands
@@ -818,9 +844,21 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 
   orca.commands.register('work-modes.sync-skill', async () => {
     const settings = await readSettings(orca)
-    const targets = parseCsv(settings.skillSyncTargets)
-    const { synced } = skillSync.syncTargets(targets.length > 0 ? targets : ['agents', 'claude'])
-    await refreshState({ queryCli: false, broadcast: true })
+    const configured = parseCsv(settings.skillSyncTargets)
+    const requested = configured.length > 0 ? configured : ['agents', 'claude']
+    const { rawWorktrees, botFolders } = await queryKnownBotFoldersAndWorktrees()
+    const { synced } = skillSync.syncTargets(requested, botFolders)
+    const refreshed = await inspectSkills(settings, botFolders)
+    const storedMap = await readStoredTakeovers()
+    const takeovers = rawWorktrees
+      ? discoverTakeoversFromWorktrees(rawWorktrees, storedMap)
+      : buildFallbackTakeoversFromStorage(storedMap)
+    await updateStatusBar(takeovers)
+    orca.panels.post('work.stateChanged', {
+      takeovers,
+      skillTargets: refreshed.targets,
+      activeWorkspaceId: lastActiveWorkspaceId
+    })
     return synced.map((s) => `${s.label}: ${s.status} (${s.fileCount} files)`).join('\n')
   })
 

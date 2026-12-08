@@ -35,8 +35,8 @@ declare module 'orca' {
       output: { sourceHash: string; targets: SkillSyncTargetStatus[] }
     }
     'work.skill.sync': {
-      input: { targets: string[] }
-      output: { synced: SkillSyncTargetStatus[] }
+      input: { targets?: string[] }
+      output: { synced: SkillSyncTargetStatus[]; targets?: SkillSyncTargetStatus[] }
     }
   }
 

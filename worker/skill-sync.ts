@@ -11,9 +11,17 @@ export type ResolvedSkillTarget = {
   dest: string
 }
 
+export type ResolveTargetsOptions = {
+  includeDiscoveredBots?: boolean
+}
+
 export type SkillSyncService = {
   getSourceHash(): string
-  resolveTargets(targetSpecs: readonly string[], extraBotFolders?: readonly string[]): ResolvedSkillTarget[]
+  resolveTargets(
+    targetSpecs: readonly string[],
+    extraBotFolders?: readonly string[],
+    options?: ResolveTargetsOptions
+  ): ResolvedSkillTarget[]
   inspectTargets(targetSpecs: readonly string[], extraBotFolders?: readonly string[]): {
     sourceHash: string
     targets: SkillSyncTargetStatus[]
@@ -100,10 +108,12 @@ export function createSkillSyncService(options?: {
 
   function resolveTargets(
     targetSpecs: readonly string[],
-    extraBotFolders: readonly string[] = []
+    extraBotFolders: readonly string[] = [],
+    resolveOptions?: ResolveTargetsOptions
   ): ResolvedSkillTarget[] {
     const resolved: ResolvedSkillTarget[] = []
     const seen = new Set<string>()
+    let expandBots = resolveOptions?.includeDiscoveredBots === true
 
     const add = (id: string, label: string, dest: string) => {
       const normalized = path.resolve(dest)
@@ -122,6 +132,8 @@ export function createSkillSyncService(options?: {
       } else if (spec === 'all-global') {
         add('agents', '~/.agents/skills/work', path.join(homeDir, '.agents', 'skills', 'work'))
         add('claude', '~/.claude/skills/work', path.join(homeDir, '.claude', 'skills', 'work'))
+      } else if (spec === 'all-bots') {
+        expandBots = true
       } else if (spec.startsWith('bot:')) {
         const folder = spec.slice(4).trim()
         if (!folder || folder.includes('..') || folder.includes('/') || folder.includes('\\')) {
@@ -143,22 +155,24 @@ export function createSkillSyncService(options?: {
       }
     }
 
-    const botFolders = new Set<string>(extraBotFolders)
-    if (includeDiskBots) {
-      for (const folder of discoverBotFoldersOnDisk(homeDir)) {
-        botFolders.add(folder)
+    if (expandBots) {
+      const botFolders = new Set<string>(extraBotFolders)
+      if (includeDiskBots) {
+        for (const folder of discoverBotFoldersOnDisk(homeDir)) {
+          botFolders.add(folder)
+        }
       }
-    }
 
-    for (const folder of Array.from(botFolders).sort()) {
-      if (!folder || folder.includes('..') || folder.includes('/') || folder.includes('\\')) {
-        continue
+      for (const folder of Array.from(botFolders).sort()) {
+        if (!folder || folder.includes('..') || folder.includes('/') || folder.includes('\\')) {
+          continue
+        }
+        add(
+          `bot:${folder}`,
+          `~/.orca/bots/${folder}/skills/work`,
+          path.join(homeDir, '.orca', 'bots', folder, 'skills', 'work')
+        )
       }
-      add(
-        `bot:${folder}`,
-        `~/.orca/bots/${folder}/skills/work`,
-        path.join(homeDir, '.orca', 'bots', folder, 'skills', 'work')
-      )
     }
 
     return resolved
@@ -197,7 +211,9 @@ export function createSkillSyncService(options?: {
 
     inspectTargets(targetSpecs, extraBotFolders = []) {
       const source = computeDirectoryHash(sourceDir)
-      const targets = resolveTargets(targetSpecs, extraBotFolders)
+      const targets = resolveTargets(targetSpecs, extraBotFolders, {
+        includeDiscoveredBots: true
+      })
       return {
         sourceHash: source.hash ?? '',
         targets: targets.map((t) => inspectOne(source, t))
@@ -209,7 +225,12 @@ export function createSkillSyncService(options?: {
       if (!source.hash) {
         throw new Error(`Bundled /work skill source missing or empty at ${sourceDir}`)
       }
-      const targets = resolveTargets(targetSpecs, extraBotFolders)
+      const includesAllBots = targetSpecs.some((spec) => spec.trim() === 'all-bots')
+      const targets = resolveTargets(
+        targetSpecs,
+        includesAllBots ? extraBotFolders : [],
+        { includeDiscoveredBots: false }
+      )
       const sourceSet = new Set(source.files)
       const synced: SkillSyncTargetStatus[] = []
 

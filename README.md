@@ -28,9 +28,16 @@
 
 ## 二、快速使用
 
-### 1. 在 Orca 中加载开发版插件
+### 1. 在 Orca 中安装或加载插件
 
-> 注意：插件使用 `trusted-worker` 模式，首次加载时 Orca 会展示完整权限清单与审批指纹，需由本人确认后授权。
+> 注意：插件使用 `trusted-worker` 模式，首次安装或加载时 Orca 会展示完整权限清单与审批指纹，需由本人确认后授权。
+
+```bash
+# 从 GitHub 安装发布版
+orca plugin install liberalchang/work-modes
+```
+
+本地开发加载与校验：
 
 ```bash
 # 查看插件贡献点、所需权限和校验结果
@@ -51,7 +58,13 @@ orca plugin dev load /path/to/work-modes
 
 ### 2. 同步通用 `/work` 技能
 
-可以直接在插件的 **技能** 标签页点击 **同步 /work 技能**，或使用命令行脚本：
+在插件的 **技能** 标签页中，面板会展示全局技能目录与已发现 Bot 目录的同步状态，并提供严格分层的作用域操作：
+
+- **同步全局目标**（默认操作，也是命令面板 `Work Modes: Sync Bundled /work Skill` 的行为）：仅同步插件设置 `skillSyncTargets` 指定的目标（默认 `agents,claude`），**不会静默写入** `~/.orca/bots/*`。
+- **同步全部（含 Bot）**：显式同步全部全局目录与已发现的 Bot 技能目录（`all-global` + `all-bots`）。
+- **单行「同步」按钮**：在任意状态为「未安装」或「待更新」的目标行旁点击，仅同步该单个目标（例如单独同步某个 `bot:<botFolder>`）。
+
+也可以使用零依赖命令行脚本手动同步：
 
 ```bash
 # 检查同步状态（不修改文件，输出 JSON 与 SHA-256 哈希）
@@ -88,8 +101,6 @@ orca plugin inspect . --json
 | --- | --- |
 | `workspace:read` | 读取项目列表、工作区列表、当前焦点上下文，并监听工作区变更事件刷新状态栏 |
 | `workspace:write` | 在移交列表中一键打开目标工作区，以及切换右侧边栏面板 |
-| `agent:read` | 读取与订阅 Agent 状态信息 |
-| `agent:launch` | 配合工作模式派发或恢复 Agent 会话 |
 | `terminal:send` | 选择「注入 `/work` 到当前终端」时向聚焦终端发送命令 |
 | `notifications:show` | 派发任务后发送桌面通知 |
 | `storage:own` | 持久化移交工作区的原始父节点（`originParentWorktreeId`）与保留状态 |

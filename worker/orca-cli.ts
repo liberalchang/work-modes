@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync as fsExistsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,9 +47,77 @@ export type StoredTakeoverEntry = {
   recordedAt: number
 }
 
-export function resolveOrcaCliCommand(): string {
-  const envCmd = process.env.ORCA_CLI_COMMAND?.trim()
-  return envCmd && envCmd.length > 0 ? envCmd : 'orca'
+export function resolveOrcaCliCommand(options?: {
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  existsSync?: (p: string) => boolean
+}): string {
+  const env = options?.env ?? process.env
+  const platform = options?.platform ?? process.platform
+  const checkExists = options?.existsSync ?? fsExistsSync
+
+  const envCmd = env.ORCA_CLI_COMMAND?.trim()
+  if (envCmd && envCmd.length > 0) {
+    return envCmd
+  }
+
+  if (platform === 'win32') {
+    const rawPath = env.PATH ?? env.Path ?? ''
+    const pathEntries = rawPath
+      .split(';')
+      .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+      .filter(Boolean)
+
+    for (const dir of pathEntries) {
+      const exeCandidate = path.win32.join(dir, 'orca.exe')
+      if (checkExists(exeCandidate)) {
+        return exeCandidate
+      }
+    }
+
+    const localAppData = env.LOCALAPPDATA?.trim()
+    if (localAppData) {
+      const standardExe = path.win32.join(
+        localAppData,
+        'Programs',
+        'orca',
+        'resources',
+        'bin',
+        'orca.exe'
+      )
+      if (checkExists(standardExe)) {
+        return standardExe
+      }
+    }
+
+    for (const dir of pathEntries) {
+      const cmdCandidate = path.win32.join(dir, 'orca.cmd')
+      if (checkExists(cmdCandidate)) {
+        return cmdCandidate
+      }
+    }
+
+    return 'orca'
+  }
+
+  if (platform === 'linux') {
+    const rawPath = env.PATH ?? ''
+    const pathEntries = rawPath
+      .split(':')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+
+    for (const dir of pathEntries) {
+      const candidate = path.posix.join(dir, 'orca-ide')
+      if (checkExists(candidate)) {
+        return candidate
+      }
+    }
+
+    return 'orca'
+  }
+
+  return 'orca'
 }
 
 export function createDefaultCliRunner(command = resolveOrcaCliCommand()): CliRunner {

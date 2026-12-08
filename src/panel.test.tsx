@@ -238,34 +238,64 @@ describe('WorkModesPanel', () => {
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('syncs bundled /work skill from the Skill tab', async () => {
-    const syncedTargets: string[][] = []
+  test('syncs bundled /work skill with scoped global, all (including bots), and per-row actions', async () => {
+    const syncCalls: Array<{ targets?: string[] }> = []
+    const initialTargets = [
+      {
+        id: 'agents',
+        label: '~/.agents/skills/work',
+        dest: '/tmp/agents/work',
+        status: 'installed' as const,
+        sourceHash: 'hash-src',
+        targetHash: 'hash-src',
+        fileCount: 3
+      },
+      {
+        id: 'claude',
+        label: '~/.claude/skills/work',
+        dest: '/tmp/claude/work',
+        status: 'outdated' as const,
+        sourceHash: 'hash-src',
+        targetHash: 'old-hash',
+        fileCount: 2
+      },
+      {
+        id: 'bot:bot-chief',
+        label: '~/.orca/bots/bot-chief/skills/work',
+        dest: '/tmp/bots/bot-chief/skills/work',
+        status: 'missing' as const,
+        sourceHash: 'hash-src',
+        targetHash: null,
+        fileCount: 0
+      }
+    ]
+    let currentTargets = initialTargets.map((item) => ({ ...item }))
+
     const host = mockHost({
       requests: {
-        'work.bootstrap': () => makeBootstrap(),
-        'work.skill.sync': ({ targets }) => {
-          syncedTargets.push(targets)
+        'work.bootstrap': () => makeBootstrap({ skillTargets: currentTargets }),
+        'work.skill.sync': (input) => {
+          syncCalls.push(input)
+          const requested = input.targets && input.targets.length > 0 ? input.targets : ['agents', 'claude']
+          const syncedIds = new Set<string>()
+          for (const spec of requested) {
+            if (spec === 'all-global') {
+              syncedIds.add('agents')
+              syncedIds.add('claude')
+            } else if (spec === 'all-bots') {
+              syncedIds.add('bot:bot-chief')
+            } else {
+              syncedIds.add(spec)
+            }
+          }
+          currentTargets = currentTargets.map((item) =>
+            syncedIds.has(item.id)
+              ? { ...item, status: 'installed' as const, targetHash: 'hash-src', fileCount: 3 }
+              : item
+          )
           return {
-            synced: [
-              {
-                id: 'agents',
-                label: '~/.agents/skills/work',
-                dest: '/tmp/agents/work',
-                status: 'installed',
-                sourceHash: 'hash-src',
-                targetHash: 'hash-src',
-                fileCount: 3
-              },
-              {
-                id: 'claude',
-                label: '~/.claude/skills/work',
-                dest: '/tmp/claude/work',
-                status: 'installed',
-                sourceHash: 'hash-src',
-                targetHash: 'hash-src',
-                fileCount: 3
-              }
-            ]
+            synced: currentTargets.filter((item) => syncedIds.has(item.id)),
+            targets: currentTargets
           }
         }
       }
@@ -273,10 +303,25 @@ describe('WorkModesPanel', () => {
 
     panel = await mount(panelModule, { host })
     await panel.select({ label: 'Work Modes 视图' }, 'skill')
-    await panel.press({ role: 'button', text: '同步 /work 技能' })
 
-    assert.deepEqual(syncedTargets, [['agents', 'claude']])
+    // 1. Primary button syncs global targets only (empty payload -> worker uses skillSyncTargets)
+    await panel.press({ role: 'button', text: '同步全局目标' })
+    assert.deepEqual(syncCalls[0], {})
     assert.ok(panel.find({ text: /已同步 \/work 技能到 2 个目标/ }))
+    // Bot row is still preserved and has its per-row 同步 button (now the only non-installed row)
+    assert.ok(panel.find({ text: '~/.orca/bots/bot-chief/skills/work' }))
+    assert.ok(panel.find({ role: 'button', text: '同步' }))
+
+    // 2. Per-row button syncs that specific Bot target
+    await panel.press({ role: 'button', text: '同步' })
+    assert.deepEqual(syncCalls[1], { targets: ['bot:bot-chief'] })
+    assert.equal(panel.find({ role: 'button', text: '同步' }), null)
+
+    // 3. Secondary button syncs all global + all bots explicitly
+    await panel.press({ role: 'button', text: '同步全部（含 Bot）' })
+    assert.deepEqual(syncCalls[2], { targets: ['all-global', 'all-bots'] })
+    assert.ok(panel.find({ text: /已同步 \/work 技能到 3 个目标/ }))
+
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])

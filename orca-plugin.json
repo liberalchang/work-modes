@@ -5,6 +5,13 @@
   "name": "Work Modes",
   "version": "0.1.0",
   "description": "Unified 4-mode Orca workflow launcher (Quick, Operator, Takeover + Multi-line), takeover return manager, and bundled /work universal skill.",
+  "license": "MIT",
+  "author": {
+    "name": "liberalchang",
+    "url": "https://github.com/liberalchang"
+  },
+  "repository": "https://github.com/liberalchang/work-modes",
+  "homepage": "https://github.com/liberalchang/work-modes",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -111,12 +118,6 @@
     },
     {
       "kind": "workspace:write"
-    },
-    {
-      "kind": "agent:read"
-    },
-    {
-      "kind": "agent:launch"
     },
     {
       "kind": "terminal:send"
