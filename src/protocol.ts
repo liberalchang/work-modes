@@ -1,15 +1,46 @@
-// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
+import type {
+  BootstrapState,
+  LaunchPayload,
+  LaunchResult,
+  SkillSyncTargetStatus,
+  StateChangedPayload
+} from './types'
+
 export {}
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The total the worker keeps in storage. */
-    'counter.get': { output: { total: number } }
-    /** Adds `by` to the stored total and answers the new total. */
-    'counter.add': { input: { by: number }; output: { total: number } }
+    'work.bootstrap': {
+      input: Record<string, never>
+      output: BootstrapState
+    }
+    'work.launch': {
+      input: LaunchPayload
+      output: LaunchResult
+    }
+    'work.takeover.return': {
+      input: { worktreeId: string; targetParentId?: string | null }
+      output: { ok: boolean; message: string; returnedChildren: number }
+    }
+    'work.takeover.keep': {
+      input: { worktreeId: string }
+      output: { ok: boolean }
+    }
+    'work.workspace.open': {
+      input: { workspaceId: string }
+      output: { opened: boolean }
+    }
+    'work.skill.status': {
+      input: Record<string, never>
+      output: { sourceHash: string; targets: SkillSyncTargetStatus[] }
+    }
+    'work.skill.sync': {
+      input: { targets: string[] }
+      output: { synced: SkillSyncTargetStatus[] }
+    }
   }
+
   interface PluginPanelEvents {
-    /** Posted to every open panel after the total changes. */
-    'counter.changed': { total: number }
+    'work.stateChanged': StateChangedPayload
   }
 }

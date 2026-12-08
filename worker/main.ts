@@ -1,0 +1,848 @@
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import '../src/protocol'
+import { buildHandoffBody, buildWorkCommand, normalizeAgentList, slugifyTask } from '../src/command-builder'
+import type {
+  AgentSummary,
+  BootstrapState,
+  BotSummary,
+  LaunchPayload,
+  LaunchResult,
+  MultiLineStrategy,
+  ProjectSummary,
+  SkillSyncTargetStatus,
+  TakeoverRecord,
+  WorkModesSettings,
+  WorkspaceSummary
+} from '../src/types'
+import {
+  createOrcaCliClient,
+  discoverTakeoversFromWorktrees,
+  enrichBotsWithHomes,
+  formatWorktreeSelector,
+  type CliRunner,
+  type OrcaCliClient,
+  type RawWorktreePsEntry,
+  type StoredTakeoverEntry
+} from './orca-cli'
+import { createSkillSyncService, type SkillSyncService } from './skill-sync'
+
+const STORAGE_TAKEOVERS_KEY = 'takeovers'
+const STATUS_BAR_ID = 'work-modes-status'
+
+export type WorkerDeps = {
+  cli?: OrcaCliClient
+  cliRunner?: CliRunner
+  skillSync?: SkillSyncService
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function parseCsv(value: string): string[] {
+  return value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function parseStoredTakeovers(raw: JsonValue | null): Record<string, StoredTakeoverEntry> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, StoredTakeoverEntry> = {}
+  for (const [key, val] of Object.entries(raw)) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue
+    const obj = val as Record<string, JsonValue>
+    out[key] = {
+      worktreeId: typeof obj.worktreeId === 'string' ? obj.worktreeId : key,
+      selector: typeof obj.selector === 'string' ? obj.selector : undefined,
+      displayName: typeof obj.displayName === 'string' ? obj.displayName : undefined,
+      branch: typeof obj.branch === 'string' ? obj.branch : undefined,
+      path: typeof obj.path === 'string' ? obj.path : undefined,
+      repoId: typeof obj.repoId === 'string' ? obj.repoId : null,
+      projectName: typeof obj.projectName === 'string' ? obj.projectName : undefined,
+      botName: typeof obj.botName === 'string' ? obj.botName : undefined,
+      botWorktreeId: typeof obj.botWorktreeId === 'string' ? obj.botWorktreeId : undefined,
+      originParentWorktreeId:
+        typeof obj.originParentWorktreeId === 'string' ? obj.originParentWorktreeId : null,
+      originParentLabel:
+        typeof obj.originParentLabel === 'string' ? obj.originParentLabel : undefined,
+      kept: Boolean(obj.kept),
+      recordedAt: typeof obj.recordedAt === 'number' ? obj.recordedAt : Date.now()
+    }
+  }
+  return out
+}
+
+function serializeStoredTakeovers(map: Record<string, StoredTakeoverEntry>): JsonValue {
+  const out: Record<string, JsonValue> = {}
+  for (const [key, entry] of Object.entries(map)) {
+    out[key] = {
+      worktreeId: entry.worktreeId,
+      selector: entry.selector ?? null,
+      displayName: entry.displayName ?? null,
+      branch: entry.branch ?? null,
+      path: entry.path ?? null,
+      repoId: entry.repoId ?? null,
+      projectName: entry.projectName ?? null,
+      botName: entry.botName ?? null,
+      botWorktreeId: entry.botWorktreeId ?? null,
+      originParentWorktreeId: entry.originParentWorktreeId,
+      originParentLabel: entry.originParentLabel ?? null,
+      kept: Boolean(entry.kept),
+      recordedAt: entry.recordedAt
+    }
+  }
+  return out
+}
+
+function buildFallbackTakeoversFromStorage(
+  storedMap: Record<string, StoredTakeoverEntry>
+): TakeoverRecord[] {
+  return Object.values(storedMap).map((entry) => ({
+    worktreeId: entry.worktreeId,
+    selector: entry.selector ?? formatWorktreeSelector(entry.worktreeId),
+    displayName: entry.displayName ?? entry.branch ?? entry.worktreeId,
+    branch: entry.branch ?? '',
+    path: entry.path ?? '',
+    repoId: entry.repoId ?? null,
+    projectName: entry.projectName ?? 'Unknown project',
+    botName: entry.botName ?? 'Bot',
+    botWorktreeId: entry.botWorktreeId ?? '',
+    originParentWorktreeId: entry.originParentWorktreeId,
+    originParentLabel: entry.originParentLabel ?? (entry.originParentWorktreeId ?? 'Project top-level (--no-parent)'),
+    childWorktreeIds: [],
+    kept: Boolean(entry.kept),
+    source: 'tracked',
+    recordedAt: entry.recordedAt
+  }))
+}
+
+async function readSettings(orca: OrcaWorkerApi): Promise<WorkModesSettings> {
+  const raw = await orca.settings.get().catch(() => ({} as Record<string, JsonValue>))
+  const strategy: MultiLineStrategy =
+    raw.multiLineStrategy === 'pool' ? 'pool' : 'temp-branch'
+  return {
+    defaultBot: typeof raw.defaultBot === 'string' ? raw.defaultBot : '',
+    defaultMultiAgents:
+      typeof raw.defaultMultiAgents === 'string' && raw.defaultMultiAgents.trim().length > 0
+        ? raw.defaultMultiAgents
+        : 'claude,codex',
+    multiLineStrategy: strategy,
+    autoRemoveCandidateWorktrees:
+      typeof raw.autoRemoveCandidateWorktrees === 'boolean'
+        ? raw.autoRemoveCandidateWorktrees
+        : true,
+    skillSyncTargets:
+      typeof raw.skillSyncTargets === 'string' && raw.skillSyncTargets.trim().length > 0
+        ? raw.skillSyncTargets
+        : 'agents,claude'
+  }
+}
+
+export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
+  refreshState: (options?: { queryCli?: boolean; broadcast?: boolean }) => Promise<{
+    takeovers: TakeoverRecord[]
+    skillTargets: SkillSyncTargetStatus[]
+    activeWorkspaceId: string | null
+  }>
+} {
+  const cli: OrcaCliClient = deps.cli ?? createOrcaCliClient(deps.cliRunner)
+  const skillSync: SkillSyncService = deps.skillSync ?? createSkillSyncService()
+
+  let lastActiveWorkspaceId: string | null = null
+
+  async function readStoredTakeovers(): Promise<Record<string, StoredTakeoverEntry>> {
+    const raw = await orca.storage.get(STORAGE_TAKEOVERS_KEY).catch(() => null)
+    return parseStoredTakeovers(raw)
+  }
+
+  async function writeStoredTakeovers(map: Record<string, StoredTakeoverEntry>): Promise<void> {
+    await orca.storage.set(STORAGE_TAKEOVERS_KEY, serializeStoredTakeovers(map))
+  }
+
+  async function updateStatusBar(takeovers: readonly TakeoverRecord[]): Promise<void> {
+    const activeCount = takeovers.length
+    const unkeptCount = takeovers.filter((item) => !item.kept).length
+    const text = activeCount > 0 ? `Work Modes · ${activeCount} 移交中` : 'Work Modes'
+    const tone = unkeptCount > 0 ? 'warning' : activeCount > 0 ? 'accent' : 'neutral'
+    const tooltip =
+      activeCount > 0
+        ? `Work Modes: ${activeCount} active takeover(s) (${unkeptCount} pending return)`
+        : 'Work Modes launcher & active takeovers'
+
+    try {
+      await orca.host.call('statusBar.update', {
+        id: STATUS_BAR_ID,
+        text,
+        icon: 'layers',
+        tone,
+        tooltip
+      })
+    } catch (err) {
+      orca.log(`statusBar.update skipped: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  async function inspectSkills(
+    settings: WorkModesSettings,
+    botFolders: readonly string[] = []
+  ): Promise<{ sourceHash: string; targets: SkillSyncTargetStatus[] }> {
+    const baseTargets = parseCsv(settings.skillSyncTargets)
+    const specs = baseTargets.length > 0 ? baseTargets : ['agents', 'claude']
+    return skillSync.inspectTargets(specs, botFolders)
+  }
+
+  async function fetchLiveData(warnings: string[]): Promise<{
+    projects: ProjectSummary[]
+    workspaces: WorkspaceSummary[]
+    activeWorkspaceId: string | null
+    activeTerminalId: string | null
+    bots: BotSummary[]
+    agents: AgentSummary[]
+    rawWorktrees: RawWorktreePsEntry[]
+    cliWorktreesAvailable: boolean
+  }> {
+    let projects: ProjectSummary[] = []
+    let workspaces: WorkspaceSummary[] = []
+    let activeWorkspaceId: string | null = null
+    let activeTerminalId: string | null = null
+    let bots: BotSummary[] = []
+    let agents: AgentSummary[] = []
+    let rawWorktrees: RawWorktreePsEntry[] = []
+    let cliWorktreesAvailable = false
+
+    const [projectRes, workspaceRes, contextRes] = await Promise.allSettled([
+      orca.host.call('project.list'),
+      orca.host.call('workspace.list'),
+      orca.host.call('workspace.readContext')
+    ])
+
+    if (projectRes.status === 'fulfilled') {
+      projects = projectRes.value.projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        hostId: p.hostId,
+        path: p.path,
+        hidden: p.hidden
+      }))
+    }
+
+    if (workspaceRes.status === 'fulfilled') {
+      workspaces = workspaceRes.value.workspaces.map((w) => ({
+        id: w.id,
+        kind: w.kind,
+        name: w.name,
+        project: w.project ?? null,
+        projectId: w.projectId ?? null,
+        path: w.path,
+        branch: w.branch,
+        hostId: w.hostId
+      }))
+    }
+
+    if (contextRes.status === 'fulfilled' && contextRes.value) {
+      activeWorkspaceId = contextRes.value.workspaceId ?? null
+      activeTerminalId = contextRes.value.terminals[0]?.id ?? null
+      lastActiveWorkspaceId = activeWorkspaceId
+    }
+
+    const [botsRes, agentsRes, wtPsRes] = await Promise.allSettled([
+      cli.listBots(),
+      cli.listInstalledAgents(),
+      cli.listWorktrees()
+    ])
+
+    if (wtPsRes.status === 'fulfilled') {
+      rawWorktrees = wtPsRes.value
+      cliWorktreesAvailable = true
+    } else {
+      warnings.push(
+        `Could not query Orca worktree lineage via CLI: ${
+          wtPsRes.reason instanceof Error ? wtPsRes.reason.message : String(wtPsRes.reason)
+        }`
+      )
+    }
+
+    if (botsRes.status === 'fulfilled') {
+      bots = enrichBotsWithHomes(botsRes.value, rawWorktrees)
+    } else {
+      warnings.push(
+        `Could not list Orca Bots via CLI: ${
+          botsRes.reason instanceof Error ? botsRes.reason.message : String(botsRes.reason)
+        }`
+      )
+    }
+
+    if (agentsRes.status === 'fulfilled') {
+      agents = agentsRes.value
+    } else {
+      warnings.push(
+        `Could not list installed Orca agents via CLI: ${
+          agentsRes.reason instanceof Error ? agentsRes.reason.message : String(agentsRes.reason)
+        }`
+      )
+    }
+
+    // Enrich host workspaces with CLI lineage info (isMainWorktree, parentWorktreeId, selector)
+    if (rawWorktrees.length > 0) {
+      const byNormPath = new Map<string, RawWorktreePsEntry>()
+      for (const raw of rawWorktrees) {
+        if (raw.path) byNormPath.set(normalizePath(raw.path), raw)
+      }
+      workspaces = workspaces.map((w) => {
+        const match = w.path ? byNormPath.get(normalizePath(w.path)) : undefined
+        if (!match) return w
+        return {
+          ...w,
+          isMainWorktree: match.isMainWorktree,
+          parentWorktreeId: match.parentWorktreeId,
+          selector: match.selector
+        }
+      })
+
+      // Also include git worktrees from CLI if workspace.list returned empty (e.g. minimal mock host)
+      if (workspaces.length === 0) {
+        workspaces = rawWorktrees
+          .filter((raw) => raw.workspaceKind === 'git')
+          .map((raw) => ({
+            id: raw.worktreeId,
+            kind: 'worktree' as const,
+            name: raw.displayName,
+            project: raw.repo || null,
+            projectId: raw.repoId,
+            path: raw.path,
+            branch: raw.branch || null,
+            hostId: 'local',
+            isMainWorktree: raw.isMainWorktree,
+            parentWorktreeId: raw.parentWorktreeId,
+            selector: raw.selector
+          }))
+      }
+    }
+
+    return {
+      projects,
+      workspaces,
+      activeWorkspaceId,
+      activeTerminalId,
+      bots,
+      agents,
+      rawWorktrees,
+      cliWorktreesAvailable
+    }
+  }
+
+  async function refreshState(options?: { queryCli?: boolean; broadcast?: boolean }): Promise<{
+    takeovers: TakeoverRecord[]
+    skillTargets: SkillSyncTargetStatus[]
+    activeWorkspaceId: string | null
+  }> {
+    const queryCli = options?.queryCli ?? true
+    const broadcast = options?.broadcast ?? true
+    const settings = await readSettings(orca)
+    const storedMap = await readStoredTakeovers()
+
+    let takeovers: TakeoverRecord[]
+    let botFolders: string[] = []
+
+    if (queryCli) {
+      try {
+        const rawWorktrees = await cli.listWorktrees()
+        takeovers = discoverTakeoversFromWorktrees(rawWorktrees, storedMap)
+        const bots = await cli.listBots().catch(() => [] as BotSummary[])
+        botFolders = enrichBotsWithHomes(bots, rawWorktrees)
+          .map((b) => b.folderName)
+          .filter((f): f is string => Boolean(f))
+      } catch {
+        takeovers = buildFallbackTakeoversFromStorage(storedMap)
+      }
+    } else {
+      takeovers = buildFallbackTakeoversFromStorage(storedMap)
+    }
+
+    await updateStatusBar(takeovers)
+
+    let skillTargets: SkillSyncTargetStatus[] = []
+    try {
+      const inspected = await inspectSkills(settings, botFolders)
+      skillTargets = inspected.targets
+    } catch {
+      skillTargets = []
+    }
+
+    if (broadcast) {
+      orca.panels.post('work.stateChanged', {
+        takeovers,
+        skillTargets,
+        activeWorkspaceId: lastActiveWorkspaceId
+      })
+    }
+
+    return {
+      takeovers,
+      skillTargets,
+      activeWorkspaceId: lastActiveWorkspaceId
+    }
+  }
+
+  // Register Panel Request Handlers
+  orca.panels.handle('work.bootstrap', async (): Promise<BootstrapState> => {
+    const warnings: string[] = []
+    const [settings, storedMap, live] = await Promise.all([
+      readSettings(orca),
+      readStoredTakeovers(),
+      fetchLiveData(warnings)
+    ])
+
+    const takeovers = live.cliWorktreesAvailable
+      ? discoverTakeoversFromWorktrees(live.rawWorktrees, storedMap)
+      : buildFallbackTakeoversFromStorage(storedMap)
+
+    await updateStatusBar(takeovers)
+
+    const botFolders = live.bots
+      .map((b) => b.folderName)
+      .filter((f): f is string => Boolean(f))
+
+    let skillSourceHash: string | null = null
+    let skillTargets: SkillSyncTargetStatus[] = []
+    try {
+      const inspected = await inspectSkills(settings, botFolders)
+      skillSourceHash = inspected.sourceHash || null
+      skillTargets = inspected.targets
+    } catch (err) {
+      warnings.push(
+        `Could not inspect bundled /work skill: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    return {
+      projects: live.projects,
+      workspaces: live.workspaces,
+      activeWorkspaceId: live.activeWorkspaceId,
+      activeTerminalId: live.activeTerminalId,
+      bots: live.bots,
+      agents: live.agents,
+      takeovers,
+      skillSourceHash,
+      skillTargets,
+      settings,
+      warnings
+    }
+  })
+
+  orca.panels.handle('work.launch', async (input: LaunchPayload): Promise<LaunchResult> => {
+    const settings = await readSettings(orca)
+    const requirement = (input.requirement ?? '').trim()
+    if (!requirement) {
+      return {
+        ok: false,
+        command: buildWorkCommand(input),
+        dispatchTarget: input.dispatchTarget ?? 'bot',
+        message: '请输入任务需求后再启动。'
+      }
+    }
+
+    const agents = normalizeAgentList(
+      input.agents && input.agents.length > 0 ? input.agents : settings.defaultMultiAgents
+    )
+    const normalizedInput: LaunchPayload = {
+      ...input,
+      requirement,
+      agents: input.multiLine ? agents : [],
+      strategy: input.strategy ?? settings.multiLineStrategy
+    }
+
+    const command = buildWorkCommand(normalizedInput)
+    const dispatchTarget = input.dispatchTarget ?? 'bot'
+
+    // Validate folder project guard for take / multi-line
+    let project: ProjectSummary | null = null
+    let masterWorkspace: WorkspaceSummary | null = null
+    let sourceWorkspace: WorkspaceSummary | null = null
+    let existingWorkspace: WorkspaceSummary | null = null
+
+    if (normalizedInput.mode !== 'quick') {
+      const [projectsRes, workspacesRes, contextRes, rawWorktrees] = await Promise.all([
+        orca.host.call('project.list').catch(() => ({ projects: [], truncated: false })),
+        orca.host.call('workspace.list').catch(() => ({ workspaces: [], truncated: false })),
+        orca.host.call('workspace.readContext').catch(() => null),
+        cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
+      ])
+
+      project =
+        projectsRes.projects.find(
+          (p) =>
+            (normalizedInput.projectId && p.id === normalizedInput.projectId) ||
+            (normalizedInput.projectName && p.name === normalizedInput.projectName)
+        ) ?? null
+
+      if (project && project.kind === 'folder' && (normalizedInput.mode === 'take' || normalizedInput.multiLine)) {
+        return {
+          ok: false,
+          command,
+          dispatchTarget,
+          message:
+            '所选项目为普通文件夹（Folder），不支持 Git worktree 移交或多线分支；请改用 Quick / Operator 或先手动 git init。'
+        }
+      }
+
+      const rawByNormPath = new Map<string, RawWorktreePsEntry>()
+      for (const r of rawWorktrees) {
+        if (r.path) rawByNormPath.set(normalizePath(r.path), r)
+      }
+
+      const mappedWorkspaces: WorkspaceSummary[] = workspacesRes.workspaces.map((w) => {
+        const raw = w.path ? rawByNormPath.get(normalizePath(w.path)) : undefined
+        return {
+          id: w.id,
+          kind: w.kind,
+          name: w.name,
+          project: w.project ?? null,
+          projectId: w.projectId ?? null,
+          path: w.path,
+          branch: w.branch,
+          hostId: w.hostId,
+          isMainWorktree: raw?.isMainWorktree,
+          parentWorktreeId: raw?.parentWorktreeId,
+          selector: raw?.selector
+        }
+      })
+
+      if (project) {
+        masterWorkspace =
+          mappedWorkspaces.find((w) => w.projectId === project!.id && w.isMainWorktree) ??
+          mappedWorkspaces.find((w) => w.projectId === project!.id) ??
+          null
+      }
+
+      if (contextRes?.workspaceId) {
+        sourceWorkspace =
+          mappedWorkspaces.find((w) => w.id === contextRes.workspaceId) ?? null
+      }
+
+      if (normalizedInput.existingWorktreeId) {
+        const rawExisting = rawWorktrees.find(
+          (r) =>
+            r.worktreeId === normalizedInput.existingWorktreeId ||
+            r.selector === normalizedInput.existingWorktreeId
+        )
+        const hostExisting = mappedWorkspaces.find(
+          (w) =>
+            w.id === normalizedInput.existingWorktreeId ||
+            w.selector === normalizedInput.existingWorktreeId
+        )
+        existingWorkspace =
+          hostExisting ??
+          (rawExisting
+            ? {
+                id: rawExisting.worktreeId,
+                kind: 'worktree',
+                name: rawExisting.displayName,
+                project: rawExisting.repo || null,
+                projectId: rawExisting.repoId,
+                path: rawExisting.path,
+                branch: rawExisting.branch,
+                hostId: 'local',
+                isMainWorktree: rawExisting.isMainWorktree,
+                parentWorktreeId: rawExisting.parentWorktreeId,
+                selector: rawExisting.selector
+              }
+            : null)
+      }
+    }
+
+    if (dispatchTarget === 'active-terminal') {
+      const ctx = await orca.host.call('workspace.readContext')
+      const terminalId = ctx?.terminals[0]?.id ?? null
+      if (!terminalId) {
+        return {
+          ok: false,
+          command,
+          dispatchTarget,
+          message: '当前聚焦工作区没有可用的终端，无法注入命令；请先打开终端或改用派发给 Bot。'
+        }
+      }
+      await orca.host.call('terminal.sendText', {
+        terminalId,
+        text: command,
+        enter: true
+      })
+      return {
+        ok: true,
+        command,
+        dispatchTarget,
+        terminalId,
+        message: `已将命令发送到终端 (${terminalId})。`
+      }
+    }
+
+    const targetBot = (normalizedInput.botName ?? settings.defaultBot ?? '').trim()
+    if (!targetBot) {
+      return {
+        ok: false,
+        command,
+        dispatchTarget,
+        message: '请选择目标 Bot（或在插件设置中配置 Default Bot）。'
+      }
+    }
+
+    const subject = `[Work Modes/${normalizedInput.mode}${normalizedInput.multiLine ? '+multi' : ''}] ${slugifyTask(requirement)}`
+    const body = buildHandoffBody({
+      ...normalizedInput,
+      project,
+      masterWorkspace,
+      sourceWorkspace,
+      existingWorkspace
+    })
+
+    await cli.sendHandoff({
+      toBot: targetBot,
+      subject,
+      body
+    })
+
+    // Record takeover origin intent when taking over an existing worktree
+    if (normalizedInput.mode === 'take' && existingWorkspace) {
+      const storedMap = await readStoredTakeovers()
+      const wtKey = existingWorkspace.id
+      storedMap[wtKey] = {
+        worktreeId: wtKey,
+        selector: existingWorkspace.selector ?? formatWorktreeSelector(wtKey),
+        displayName: existingWorkspace.name,
+        branch: existingWorkspace.branch ?? '',
+        path: existingWorkspace.path,
+        repoId: existingWorkspace.projectId ?? project?.id ?? null,
+        projectName: project?.name ?? existingWorkspace.project ?? 'Project',
+        botName: targetBot,
+        originParentWorktreeId: existingWorkspace.parentWorktreeId ?? masterWorkspace?.id ?? null,
+        originParentLabel: masterWorkspace
+          ? `${project?.name ?? 'Project'} / ${masterWorkspace.name}`
+          : 'Project top-level (--no-parent)',
+        kept: false,
+        recordedAt: Date.now()
+      }
+      await writeStoredTakeovers(storedMap)
+    }
+
+    await orca.host
+      .call('notifications.show', {
+        title: 'Work Modes Dispatched',
+        body: `Sent ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} task to ${targetBot}`
+      })
+      .catch(() => undefined)
+
+    return {
+      ok: true,
+      command,
+      dispatchTarget,
+      targetBot,
+      message: `已按 ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} 模式派发给 ${targetBot}。`
+    }
+  })
+
+  orca.panels.handle('work.takeover.return', async (input) => {
+    const storedMap = await readStoredTakeovers()
+    const rawWorktrees = await cli.listWorktrees()
+    const target = rawWorktrees.find(
+      (w) => w.worktreeId === input.worktreeId || w.selector === input.worktreeId
+    )
+    const stored = storedMap[input.worktreeId] ?? (target ? storedMap[target.worktreeId] : undefined)
+
+    if (!target && !stored) {
+      return {
+        ok: false,
+        message: `未找到需要归还的移交工作区：${input.worktreeId}`,
+        returnedChildren: 0
+      }
+    }
+
+    const worktreeId = target?.worktreeId ?? stored!.worktreeId
+    const worktreeSelector = target?.selector ?? stored?.selector ?? formatWorktreeSelector(worktreeId)
+    const botWorktreeId = target?.parentWorktreeId ?? stored?.botWorktreeId ?? null
+
+    // Resolve target parent: explicit override -> stored origin -> repo main worktree -> null (--no-parent)
+    let resolvedParentId: string | null = null
+    if (input.targetParentId !== undefined) {
+      resolvedParentId = input.targetParentId
+    } else if (stored && stored.originParentWorktreeId !== undefined) {
+      resolvedParentId = stored.originParentWorktreeId
+    } else if (target?.repoId) {
+      const mainWt = rawWorktrees.find(
+        (w) => w.repoId === target.repoId && w.isMainWorktree && w.worktreeId !== target.worktreeId
+      )
+      resolvedParentId = mainWt ? mainWt.worktreeId : null
+    }
+
+    const parentEntry = resolvedParentId
+      ? rawWorktrees.find((w) => w.worktreeId === resolvedParentId)
+      : undefined
+    const parentSelector = resolvedParentId
+      ? (parentEntry?.selector ?? formatWorktreeSelector(resolvedParentId))
+      : null
+
+    await cli.reparentWorktree({
+      worktreeSelector,
+      parentWorktreeSelector: parentSelector
+    })
+
+    // Cascade any unremoved child candidate worktrees that were parented under the Bot directly
+    let returnedChildren = 0
+    const relatedChildren = rawWorktrees.filter((w) => {
+      if (w.worktreeId === worktreeId) return false
+      const isDirectBotSibling =
+        Boolean(botWorktreeId) &&
+        w.parentWorktreeId === botWorktreeId &&
+        target?.repoId &&
+        w.repoId === target.repoId &&
+        w.branch.startsWith('ml/')
+      const isListedChildStillUnderBot =
+        Boolean(botWorktreeId) &&
+        w.parentWorktreeId === botWorktreeId &&
+        Boolean(target?.childWorktreeIds.includes(w.worktreeId))
+      return isDirectBotSibling || isListedChildStillUnderBot
+    })
+
+    for (const child of relatedChildren) {
+      await cli.reparentWorktree({
+        worktreeSelector: child.selector,
+        parentWorktreeSelector: worktreeSelector
+      })
+      returnedChildren += 1
+    }
+
+    if (storedMap[worktreeId]) {
+      delete storedMap[worktreeId]
+      await writeStoredTakeovers(storedMap)
+    }
+
+    await refreshState({ queryCli: true, broadcast: true })
+
+    return {
+      ok: true,
+      message: parentSelector
+        ? `已将工作区归还到项目父节点（${parentEntry?.displayName ?? resolvedParentId}）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`
+        : `已将工作区恢复为项目顶级工作区（--no-parent）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`,
+      returnedChildren
+    }
+  })
+
+  orca.panels.handle('work.takeover.keep', async (input) => {
+    const storedMap = await readStoredTakeovers()
+    const rawWorktrees = await cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
+    const target = rawWorktrees.find(
+      (w) => w.worktreeId === input.worktreeId || w.selector === input.worktreeId
+    )
+    const key = target?.worktreeId ?? input.worktreeId
+    const existing = storedMap[key]
+
+    storedMap[key] = {
+      worktreeId: key,
+      selector: existing?.selector ?? target?.selector ?? formatWorktreeSelector(key),
+      displayName: existing?.displayName ?? target?.displayName ?? key,
+      branch: existing?.branch ?? target?.branch ?? '',
+      path: existing?.path ?? target?.path ?? '',
+      repoId: existing?.repoId ?? target?.repoId ?? null,
+      projectName: existing?.projectName ?? target?.repo ?? 'Project',
+      botName: existing?.botName ?? 'Bot',
+      botWorktreeId: existing?.botWorktreeId ?? target?.parentWorktreeId ?? undefined,
+      originParentWorktreeId: existing?.originParentWorktreeId ?? null,
+      originParentLabel: existing?.originParentLabel,
+      kept: true,
+      recordedAt: existing?.recordedAt ?? Date.now()
+    }
+
+    await writeStoredTakeovers(storedMap)
+    await refreshState({ queryCli: true, broadcast: true })
+    return { ok: true }
+  })
+
+  orca.panels.handle('work.workspace.open', async (input) => {
+    let targetWorkspaceId = input.workspaceId
+    const listRes = await orca.host.call('workspace.list').catch(() => null)
+    if (listRes) {
+      const exact = listRes.workspaces.find((w) => w.id === input.workspaceId)
+      if (!exact && input.workspaceId.includes('::')) {
+        const pathPart = input.workspaceId.slice(input.workspaceId.indexOf('::') + 2)
+        const byPath = listRes.workspaces.find(
+          (w) => normalizePath(w.path) === normalizePath(pathPart)
+        )
+        if (byPath) {
+          targetWorkspaceId = byPath.id
+        }
+      }
+    }
+    const res = await orca.host.call('workspace.open', { workspaceId: targetWorkspaceId })
+    return { opened: Boolean(res.opened) }
+  })
+
+  orca.panels.handle('work.skill.status', async () => {
+    const settings = await readSettings(orca)
+    const rawWorktrees = await cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
+    const bots = await cli.listBots().catch(() => [] as BotSummary[])
+    const botFolders = enrichBotsWithHomes(bots, rawWorktrees)
+      .map((b) => b.folderName)
+      .filter((f): f is string => Boolean(f))
+    return inspectSkills(settings, botFolders)
+  })
+
+  orca.panels.handle('work.skill.sync', async (input) => {
+    const settings = await readSettings(orca)
+    const requested = input.targets && input.targets.length > 0
+      ? input.targets
+      : parseCsv(settings.skillSyncTargets)
+    const result = skillSync.syncTargets(requested.length > 0 ? requested : ['agents', 'claude'])
+    await refreshState({ queryCli: false, broadcast: true })
+    return { synced: result.synced }
+  })
+
+  // Register Commands
+  orca.commands.register('work-modes.toggle-sidebar', async () => {
+    await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+    return 'Toggled Orca right sidebar for Work Modes.'
+  })
+
+  orca.commands.register('work-modes.list-takeovers', async () => {
+    const { takeovers } = await refreshState({ queryCli: true, broadcast: false })
+    if (takeovers.length === 0) {
+      return 'No active takeover worktrees under any Bot.'
+    }
+    return takeovers
+      .map(
+        (t) =>
+          `- ${t.displayName} (${t.branch || 'detached'}) | Project: ${t.projectName} | Bot: ${t.botName} | Origin: ${t.originParentLabel}${t.kept ? ' [kept]' : ''}`
+      )
+      .join('\n')
+  })
+
+  orca.commands.register('work-modes.sync-skill', async () => {
+    const settings = await readSettings(orca)
+    const targets = parseCsv(settings.skillSyncTargets)
+    const { synced } = skillSync.syncTargets(targets.length > 0 ? targets : ['agents', 'claude'])
+    await refreshState({ queryCli: false, broadcast: true })
+    return synced.map((s) => `${s.label}: ${s.status} (${s.fileCount} files)`).join('\n')
+  })
+
+  // Subscribe to Workspace Events
+  orca.events.on('workspace.changed', async (payload) => {
+    lastActiveWorkspaceId = payload.context?.workspaceId ?? null
+    await refreshState({ queryCli: true, broadcast: true })
+  })
+
+  orca.events.on('workspace.created', async () => {
+    await refreshState({ queryCli: true, broadcast: true })
+  })
+
+  orca.events.on('workspace.removed', async () => {
+    await refreshState({ queryCli: true, broadcast: true })
+  })
+
+  return { refreshState }
+}
+
+export default async function activate(orca: OrcaWorkerApi): Promise<void> {
+  const controller = createWorker(orca)
+  // Initialize status bar from storage without shelling out synchronously during activation
+  await controller.refreshState({ queryCli: false, broadcast: false })
+}

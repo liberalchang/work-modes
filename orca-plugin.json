@@ -1,29 +1,134 @@
 {
   "manifestVersion": 2,
+  "execution": "trusted-worker",
   "id": "work-modes",
   "name": "Work Modes",
   "version": "0.1.0",
-  "description": "A sidebar panel and the worker that answers it.",
+  "description": "Unified 4-mode Orca workflow launcher (Quick, Operator, Takeover + Multi-line), takeover return manager, and bundled /work universal skill.",
   "engines": {
-    "orca": ">=1.4.246"
+    "orca": ">=1.4.259"
   },
-  "execution": "trusted-worker",
   "pluginApi": 1,
-  "main": "src/worker.ts",
+  "main": "worker/main.ts",
   "contributes": {
     "panels": [
       {
-        "id": "work-modes",
+        "id": "launcher",
         "title": "Work Modes",
-        "icon": "blocks",
+        "icon": "layers",
         "entry": "src/panel.tsx",
         "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "work-modes.toggle-sidebar",
+        "title": "Work Modes: Toggle Sidebar Panel",
+        "when": "global"
+      },
+      {
+        "id": "work-modes.list-takeovers",
+        "title": "Work Modes: Show Active Takeovers",
+        "when": "global"
+      },
+      {
+        "id": "work-modes.sync-skill",
+        "title": "Work Modes: Sync Bundled /work Skill",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "work-modes-status",
+        "text": "Work Modes",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "Work Modes launcher & active takeovers",
+        "command": "work-modes.toggle-sidebar"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultBot",
+        "title": "Default Bot",
+        "description": "Default bot name or address when launching /work.",
+        "type": "string",
+        "default": "",
+        "placeholder": "e.g. chief"
+      },
+      {
+        "key": "defaultMultiAgents",
+        "title": "Default Multi-line Agents",
+        "description": "Comma-separated Orca agent IDs used when Multi-line is enabled.",
+        "type": "string",
+        "default": "claude,codex"
+      },
+      {
+        "key": "multiLineStrategy",
+        "title": "Multi-line Strategy",
+        "description": "How candidate branches and worktrees are managed.",
+        "type": "string",
+        "enum": [
+          "temp-branch",
+          "pool"
+        ],
+        "enumLabels": [
+          "Per-task temporary branches (Recommended)",
+          "Long-lived pool (children_*)"
+        ],
+        "default": "temp-branch"
+      },
+      {
+        "key": "autoRemoveCandidateWorktrees",
+        "title": "Auto-remove Candidate Worktrees",
+        "description": "Remove candidate ml/* worktrees after merging into task/<slug> (Git branches remain until final cleanup).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "skillSyncTargets",
+        "title": "Skill Sync Targets",
+        "description": "Comma-separated default targets for syncing /work (agents, claude, or bot:<folder>).",
+        "type": "string",
+        "default": "agents,claude"
       }
     ]
   },
   "capabilities": [
     {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
       "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
     }
   ]
 }

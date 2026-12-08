@@ -1,0 +1,473 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { AgentSummary, BotSummary, TakeoverRecord } from '../src/types'
+
+export type CliResult = {
+  stdout: string
+  stderr: string
+  exitCode: number
+}
+
+export type CliRunner = (args: readonly string[]) => Promise<CliResult>
+
+export type RawWorktreePsEntry = {
+  workspaceKind: 'git' | 'folder' | 'folder-workspace' | string
+  worktreeId: string
+  repoId: string | null
+  repo: string
+  path: string
+  branch: string
+  isMainWorktree: boolean
+  parentWorktreeId: string | null
+  parentSelector: string | null
+  childWorktreeIds: string[]
+  displayName: string
+  bot: string | null
+  botHome: boolean
+  selector: string
+}
+
+export type StoredTakeoverEntry = {
+  worktreeId: string
+  selector?: string
+  displayName?: string
+  branch?: string
+  path?: string
+  repoId?: string | null
+  projectName?: string
+  botName?: string
+  botWorktreeId?: string
+  originParentWorktreeId: string | null
+  originParentLabel?: string
+  kept?: boolean
+  recordedAt: number
+}
+
+export function resolveOrcaCliCommand(): string {
+  const envCmd = process.env.ORCA_CLI_COMMAND?.trim()
+  return envCmd && envCmd.length > 0 ? envCmd : 'orca'
+}
+
+export function createDefaultCliRunner(command = resolveOrcaCliCommand()): CliRunner {
+  return (args: readonly string[]): Promise<CliResult> =>
+    new Promise((resolve, reject) => {
+      const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+      const file = isWinBatch ? (process.env.ComSpec || 'cmd.exe') : command
+      const argv = isWinBatch ? ['/d', '/c', command, ...args] : [...args]
+
+      execFile(
+        file,
+        argv,
+        {
+          windowsHide: true,
+          maxBuffer: 16 * 1024 * 1024
+        },
+        (err, stdout, stderr) => {
+          if (!err) {
+            resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 })
+            return
+          }
+          const code = typeof (err as { code?: unknown }).code === 'number'
+            ? ((err as { code: number }).code)
+            : 1
+          if (typeof (err as { code?: unknown }).code === 'string' && !stdout && !stderr) {
+            reject(err)
+            return
+          }
+          resolve({
+            stdout: String(stdout ?? ''),
+            stderr: String(stderr ?? '') || err.message,
+            exitCode: code
+          })
+        }
+      )
+    })
+}
+
+export async function withTempFile<T>(
+  prefix: string,
+  content: string,
+  fn: (filePath: string) => Promise<T>
+): Promise<T> {
+  const filePath = path.join(os.tmpdir(), `${prefix}-${randomUUID()}.md`)
+  await fs.writeFile(filePath, content, 'utf8')
+  try {
+    return await fn(filePath)
+  } finally {
+    await fs.rm(filePath, { force: true }).catch(() => undefined)
+  }
+}
+
+function tryParseJson(raw: string): unknown {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    const start = trimmed.indexOf('{')
+    const end = trimmed.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1))
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+}
+
+function stripRefsHeads(branch: unknown): string {
+  if (typeof branch !== 'string') return ''
+  return branch.replace(/^refs\/heads\//, '')
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+}
+
+export function parseBotList(stdout: string): BotSummary[] {
+  const parsed = tryParseJson(stdout)
+  if (!parsed || typeof parsed !== 'object') return []
+
+  const root = parsed as Record<string, unknown>
+  const result = (root.result && typeof root.result === 'object'
+    ? (root.result as Record<string, unknown>)
+    : root)
+  const rawBots = Array.isArray(result.bots) ? result.bots : Array.isArray(parsed) ? parsed : []
+
+  const bots: BotSummary[] = []
+  for (const item of rawBots) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const name = asString(row.name).trim()
+    if (!name) continue
+    bots.push({
+      id: asString(row.id, name),
+      name,
+      agent: asString(row.agent, 'unknown'),
+      paused: Boolean(row.paused),
+      specialty: asString(row.specialty) || undefined,
+      folderName: null,
+      worktreeId: null
+    })
+  }
+  return bots
+}
+
+export function parseInstalledAgents(stdout: string): AgentSummary[] {
+  const parsed = tryParseJson(stdout)
+  if (!parsed || typeof parsed !== 'object') return []
+
+  const root = parsed as Record<string, unknown>
+  const result = (root.result && typeof root.result === 'object'
+    ? (root.result as Record<string, unknown>)
+    : root)
+  const rawAgents = Array.isArray(result.agents)
+    ? result.agents
+    : Array.isArray(parsed)
+      ? parsed
+      : []
+
+  const agents: AgentSummary[] = []
+  for (const item of rawAgents) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const id = asString(row.id).trim()
+    if (!id) continue
+    agents.push({
+      id,
+      name: asString(row.name, id),
+      isDefault: Boolean(row.default ?? row.isDefault)
+    })
+  }
+  return agents
+}
+
+export function parseWorktreePs(stdout: string): RawWorktreePsEntry[] {
+  const parsed = tryParseJson(stdout)
+  if (!parsed || typeof parsed !== 'object') return []
+
+  const root = parsed as Record<string, unknown>
+  const result = (root.result && typeof root.result === 'object'
+    ? (root.result as Record<string, unknown>)
+    : root)
+  const rawList = Array.isArray(result.worktrees)
+    ? result.worktrees
+    : Array.isArray(parsed)
+      ? parsed
+      : []
+
+  const entries: RawWorktreePsEntry[] = []
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const worktreeId = asString(row.worktreeId).trim()
+    if (!worktreeId) continue
+
+    const workspaceKind = asString(row.workspaceKind, 'git')
+    const parentObj = row.parent && typeof row.parent === 'object'
+      ? (row.parent as Record<string, unknown>)
+      : null
+    const addressObj = row.address && typeof row.address === 'object'
+      ? (row.address as Record<string, unknown>)
+      : null
+
+    const parentSelector = asNullableString(parentObj?.selector)
+    const fallbackSelector = workspaceKind === 'folder-workspace' || worktreeId.startsWith('folder:')
+      ? worktreeId
+      : `id:${worktreeId}`
+
+    entries.push({
+      workspaceKind,
+      worktreeId,
+      repoId: asNullableString(row.repoId),
+      repo: asString(row.repo),
+      path: asString(row.path),
+      branch: stripRefsHeads(row.branch),
+      isMainWorktree: Boolean(row.isMainWorktree),
+      parentWorktreeId: asNullableString(row.parentWorktreeId),
+      parentSelector,
+      childWorktreeIds: asStringArray(row.childWorktreeIds),
+      displayName: asString(row.displayName, asString(row.repo, worktreeId)),
+      bot: asNullableString(row.bot),
+      botHome: Boolean(row.botHome),
+      selector: asString(addressObj?.worktree, fallbackSelector)
+    })
+  }
+  return entries
+}
+
+export function isBotHomeEntry(entry: RawWorktreePsEntry): boolean {
+  return (
+    entry.botHome === true ||
+    (entry.workspaceKind === 'folder-workspace' &&
+      (entry.repo === 'Bots' || Boolean(entry.bot)))
+  )
+}
+
+export function enrichBotsWithHomes(
+  bots: readonly BotSummary[],
+  worktrees: readonly RawWorktreePsEntry[]
+): BotSummary[] {
+  const homesByBotName = new Map<string, RawWorktreePsEntry>()
+  for (const entry of worktrees) {
+    if (!isBotHomeEntry(entry)) continue
+    const key = (entry.bot ?? entry.displayName).trim().toLowerCase()
+    if (key) {
+      homesByBotName.set(key, entry)
+    }
+  }
+
+  return bots.map((bot) => {
+    const home = homesByBotName.get(bot.name.trim().toLowerCase())
+    if (!home) return bot
+    const folderName = home.path ? path.basename(home.path) : null
+    return {
+      ...bot,
+      folderName,
+      worktreeId: home.worktreeId
+    }
+  })
+}
+
+export function formatWorktreeSelector(worktreeId: string): string {
+  if (
+    worktreeId.startsWith('id:') ||
+    worktreeId.startsWith('identity:') ||
+    worktreeId.startsWith('folder:') ||
+    worktreeId.startsWith('path:') ||
+    worktreeId.startsWith('name:') ||
+    worktreeId.startsWith('branch:')
+  ) {
+    return worktreeId
+  }
+  return `id:${worktreeId}`
+}
+
+export function discoverTakeoversFromWorktrees(
+  worktrees: readonly RawWorktreePsEntry[],
+  storedMap: Readonly<Record<string, StoredTakeoverEntry>>
+): TakeoverRecord[] {
+  const botHomes = new Map<string, RawWorktreePsEntry>()
+  const mainByRepoId = new Map<string, RawWorktreePsEntry>()
+  const byWorktreeId = new Map<string, RawWorktreePsEntry>()
+
+  for (const wt of worktrees) {
+    byWorktreeId.set(wt.worktreeId, wt)
+    if (isBotHomeEntry(wt)) {
+      botHomes.set(wt.worktreeId, wt)
+    }
+    if (wt.isMainWorktree && wt.repoId) {
+      mainByRepoId.set(wt.repoId, wt)
+    }
+  }
+
+  const childrenByParent = new Map<string, Set<string>>()
+  for (const wt of worktrees) {
+    if (wt.parentWorktreeId) {
+      let set = childrenByParent.get(wt.parentWorktreeId)
+      if (!set) {
+        set = new Set<string>()
+        childrenByParent.set(wt.parentWorktreeId, set)
+      }
+      set.add(wt.worktreeId)
+    }
+    for (const childId of wt.childWorktreeIds) {
+      let set = childrenByParent.get(wt.worktreeId)
+      if (!set) {
+        set = new Set<string>()
+        childrenByParent.set(wt.worktreeId, set)
+      }
+      set.add(childId)
+    }
+  }
+
+  const takeovers: TakeoverRecord[] = []
+
+  for (const wt of worktrees) {
+    if (isBotHomeEntry(wt)) continue
+    if (wt.workspaceKind === 'folder-workspace') continue
+
+    const directBotParent = wt.parentWorktreeId ? botHomes.get(wt.parentWorktreeId) : undefined
+    const selectorBotParent = !directBotParent && wt.parentSelector
+      ? botHomes.get(wt.parentSelector.replace(/^id:/, ''))
+      : undefined
+    const botHome = directBotParent ?? selectorBotParent
+    if (!botHome) continue
+
+    const stored = storedMap[wt.worktreeId]
+    const defaultMain = wt.repoId ? mainByRepoId.get(wt.repoId) : undefined
+    const inferredOriginParentId =
+      defaultMain && defaultMain.worktreeId !== wt.worktreeId ? defaultMain.worktreeId : null
+
+    const originParentWorktreeId = stored
+      ? stored.originParentWorktreeId
+      : inferredOriginParentId
+
+    let originParentLabel = 'Project top-level (--no-parent)'
+    if (stored?.originParentLabel) {
+      originParentLabel = stored.originParentLabel
+    } else if (originParentWorktreeId) {
+      const originWt = byWorktreeId.get(originParentWorktreeId)
+      originParentLabel = originWt
+        ? `${originWt.repo || wt.repo} / ${originWt.displayName || originWt.branch || 'main'}`
+        : originParentWorktreeId
+    }
+
+    const childIds = Array.from(childrenByParent.get(wt.worktreeId) ?? [])
+
+    takeovers.push({
+      worktreeId: wt.worktreeId,
+      selector: wt.selector,
+      displayName: wt.displayName || wt.branch || wt.worktreeId,
+      branch: wt.branch,
+      path: wt.path,
+      repoId: wt.repoId,
+      projectName: wt.repo || stored?.projectName || 'Unknown project',
+      botName: botHome.bot || botHome.displayName || stored?.botName || 'Bot',
+      botWorktreeId: botHome.worktreeId,
+      originParentWorktreeId,
+      originParentLabel,
+      childWorktreeIds: childIds,
+      kept: Boolean(stored?.kept),
+      source: stored ? 'tracked' : 'discovered',
+      recordedAt: stored?.recordedAt ?? null
+    })
+  }
+
+  return takeovers
+}
+
+export type OrcaCliClient = {
+  listBots(): Promise<BotSummary[]>
+  listInstalledAgents(): Promise<AgentSummary[]>
+  listWorktrees(): Promise<RawWorktreePsEntry[]>
+  sendHandoff(params: { toBot: string; subject: string; body: string }): Promise<CliResult>
+  reparentWorktree(params: {
+    worktreeSelector: string
+    parentWorktreeSelector: string | null
+  }): Promise<CliResult>
+}
+
+export function createOrcaCliClient(runner: CliRunner = createDefaultCliRunner()): OrcaCliClient {
+  return {
+    async listBots(): Promise<BotSummary[]> {
+      const res = await runner(['bot', 'list', '--json'])
+      if (res.exitCode !== 0) {
+        throw new Error(res.stderr.trim() || `orca bot list failed (exit ${res.exitCode})`)
+      }
+      return parseBotList(res.stdout)
+    },
+
+    async listInstalledAgents(): Promise<AgentSummary[]> {
+      const res = await runner(['agent', 'installed', '--json'])
+      if (res.exitCode !== 0) {
+        throw new Error(res.stderr.trim() || `orca agent installed failed (exit ${res.exitCode})`)
+      }
+      return parseInstalledAgents(res.stdout)
+    },
+
+    async listWorktrees(): Promise<RawWorktreePsEntry[]> {
+      const res = await runner(['worktree', 'ps', '--json'])
+      if (res.exitCode !== 0) {
+        throw new Error(res.stderr.trim() || `orca worktree ps failed (exit ${res.exitCode})`)
+      }
+      return parseWorktreePs(res.stdout)
+    },
+
+    async sendHandoff({ toBot, subject, body }): Promise<CliResult> {
+      const target = toBot.startsWith('bot:') ? toBot : `bot:${toBot}`
+      return withTempFile('orca-work-modes-handoff', body, async (filePath) => {
+        const res = await runner([
+          'orchestration',
+          'send',
+          '--to',
+          target,
+          '--type',
+          'handoff',
+          '--subject',
+          subject,
+          '--body-file',
+          filePath,
+          '--json'
+        ])
+        if (res.exitCode !== 0) {
+          throw new Error(
+            res.stderr.trim() || res.stdout.trim() || `orca orchestration send failed (exit ${res.exitCode})`
+          )
+        }
+        return res
+      })
+    },
+
+    async reparentWorktree({ worktreeSelector, parentWorktreeSelector }): Promise<CliResult> {
+      const args = ['worktree', 'set', '--worktree', worktreeSelector]
+      if (parentWorktreeSelector) {
+        args.push('--parent-worktree', parentWorktreeSelector)
+      } else {
+        args.push('--no-parent')
+      }
+      args.push('--json')
+      const res = await runner(args)
+      if (res.exitCode !== 0) {
+        throw new Error(
+          res.stderr.trim() || res.stdout.trim() || `orca worktree set failed (exit ${res.exitCode})`
+        )
+      }
+      return res
+    }
+  }
+}

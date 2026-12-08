@@ -1,54 +1,714 @@
-// No build step: Orca strips the types and compiles the JSX when the panel loads.
 import {
   atom,
   Badge,
+  Box,
   Button,
+  Callout,
+  Card,
+  Code,
+  derived,
+  EmptyState,
   Heading,
+  IconButton,
+  Input,
   plugin,
+  RadioGroup,
   read,
   Row,
+  Select,
+  Separator,
   set,
+  Spinner,
   Stack,
+  Switch,
+  Tab,
+  Tabs,
   Text,
-  update,
-  type PanelContext
+  Textarea,
+  type PanelContext,
+  type Tone
 } from 'orca'
+import './protocol'
+import { buildWorkCommand, normalizeAgentList } from './command-builder'
+import type {
+  AgentSummary,
+  BootstrapState,
+  BotSummary,
+  DispatchTarget,
+  LaunchPayload,
+  MultiLineStrategy,
+  ProjectSummary,
+  SkillSyncTargetStatus,
+  TakeoverRecord,
+  WorkMode,
+  WorkModesSettings,
+  WorkspaceSummary
+} from './types'
 
-/** What the worker last reported; null until it answers. */
-const total = atom<number | null>(null)
-/** A keyed atom: `persist: 'plugin'` keeps it across panel runs. */
-const step = atom('step', 1, { persist: 'plugin' })
+const activeTab = atom<string>('activeTab', 'launcher', { persist: 'plugin' })
+const loading = atom<boolean>(true)
+const busyAction = atom<string | null>(null)
+const loadError = atom<string | null>(null)
+const warningsList = atom<string[]>([])
 
-async function add(): Promise<void> {
-  // Typed by src/protocol.ts; starts the worker if it is not running.
-  const answer = await plugin.request('counter.add', { by: read(step) })
-  set(total, answer.total)
+const projectsAtom = atom<ProjectSummary[]>([])
+const workspacesAtom = atom<WorkspaceSummary[]>([])
+const activeWorkspaceIdAtom = atom<string | null>(null)
+const activeTerminalIdAtom = atom<string | null>(null)
+const botsAtom = atom<BotSummary[]>([])
+const agentsAtom = atom<AgentSummary[]>([])
+const takeoversAtom = atom<TakeoverRecord[]>([])
+const skillTargetsAtom = atom<SkillSyncTargetStatus[]>([])
+const settingsAtom = atom<WorkModesSettings>({
+  defaultBot: '',
+  defaultMultiAgents: 'claude,codex',
+  multiLineStrategy: 'temp-branch',
+  autoRemoveCandidateWorktrees: true,
+  skillSyncTargets: 'agents,claude'
+})
+
+// Launch form atoms
+const modeAtom = atom<WorkMode>('mode', 'op', { persist: 'plugin' })
+const selectedProjectIdAtom = atom<string>('')
+const multiLineAtom = atom<boolean>('multiLine', false, { persist: 'plugin' })
+const multiAgentsInputAtom = atom<string>('claude,codex')
+const usePoolAtom = atom<boolean>(false)
+const takeoverTargetAtom = atom<string>('new')
+const dispatchTargetAtom = atom<DispatchTarget>('dispatchTarget', 'bot', { persist: 'plugin' })
+const selectedBotAtom = atom<string>('')
+const requirementAtom = atom<string>('')
+
+const feedbackAtom = atom<{ tone: Tone; text: string } | null>(null)
+
+const selectedProjectAtom = derived<ProjectSummary | null>(() => {
+  const id = read(selectedProjectIdAtom)
+  return read(projectsAtom).find((p) => p.id === id) ?? null
+})
+
+const existingWorktreesForProjectAtom = derived<WorkspaceSummary[]>(() => {
+  const project = read(selectedProjectAtom)
+  if (!project) return []
+  return read(workspacesAtom).filter(
+    (w) => w.projectId === project.id && w.kind === 'worktree' && !w.isMainWorktree
+  )
+})
+
+const launchPayloadAtom = derived<LaunchPayload>(() => {
+  const mode = read(modeAtom)
+  const project = read(selectedProjectAtom)
+  const multiLine = mode !== 'quick' && read(multiLineAtom)
+  const agents = multiLine ? normalizeAgentList(read(multiAgentsInputAtom)) : []
+  const strategy: MultiLineStrategy = read(usePoolAtom) ? 'pool' : 'temp-branch'
+  const rawTakeoverTarget = read(takeoverTargetAtom)
+  const isExisting = mode === 'take' && rawTakeoverTarget !== 'new' && rawTakeoverTarget.length > 0
+  const existingWt = isExisting
+    ? read(existingWorktreesForProjectAtom).find((w) => w.id === rawTakeoverTarget) ?? null
+    : null
+
+  return {
+    mode,
+    requirement: read(requirementAtom),
+    projectId: mode === 'quick' ? null : (project?.id ?? null),
+    projectName: mode === 'quick' ? null : (project?.name ?? null),
+    multiLine,
+    agents,
+    strategy,
+    takeoverTarget: isExisting ? 'existing' : 'new',
+    existingWorktreeId: isExisting ? (existingWt?.id ?? rawTakeoverTarget) : null,
+    existingWorktreeLabel: isExisting ? (existingWt?.branch || existingWt?.name || rawTakeoverTarget) : null,
+    botName: read(dispatchTargetAtom) === 'bot' ? (read(selectedBotAtom) || null) : null,
+    dispatchTarget: read(dispatchTargetAtom)
+  }
+})
+
+const commandPreviewAtom = derived<string>(() => buildWorkCommand(read(launchPayloadAtom)))
+
+function applyBootstrap(state: BootstrapState): void {
+  set(projectsAtom, state.projects)
+  set(workspacesAtom, state.workspaces)
+  set(activeWorkspaceIdAtom, state.activeWorkspaceId)
+  set(activeTerminalIdAtom, state.activeTerminalId)
+  set(botsAtom, state.bots)
+  set(agentsAtom, state.agents)
+  set(takeoversAtom, state.takeovers)
+  set(skillTargetsAtom, state.skillTargets)
+  set(settingsAtom, state.settings)
+  set(warningsList, state.warnings)
+
+  if (!read(selectedProjectIdAtom) && state.projects.length > 0) {
+    const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId)
+    const preferredProject =
+      state.projects.find((p) => p.id === activeWs?.projectId) ??
+      state.projects.find((p) => p.kind === 'git') ??
+      state.projects[0]
+    if (preferredProject) {
+      set(selectedProjectIdAtom, preferredProject.id)
+    }
+  }
+
+  if (!read(selectedBotAtom)) {
+    const defaultBot = state.settings.defaultBot.trim()
+    const matchedDefault = defaultBot
+      ? state.bots.find((b) => b.name === defaultBot || b.id === defaultBot)
+      : undefined
+    const fallbackBot = state.bots.find((b) => !b.paused) ?? state.bots[0]
+    if (matchedDefault) {
+      set(selectedBotAtom, matchedDefault.name)
+    } else if (defaultBot) {
+      set(selectedBotAtom, defaultBot)
+    } else if (fallbackBot) {
+      set(selectedBotAtom, fallbackBot.name)
+    }
+  }
+
+  if (state.settings.defaultMultiAgents) {
+    set(multiAgentsInputAtom, state.settings.defaultMultiAgents)
+  }
+  set(usePoolAtom, state.settings.multiLineStrategy === 'pool')
 }
 
-/** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
+async function refreshBootstrap(): Promise<void> {
+  set(loading, true)
+  set(loadError, null)
+  try {
+    const state = await plugin.request('work.bootstrap', {})
+    applyBootstrap(state)
+  } catch (err) {
+    set(loadError, err instanceof Error ? err.message : String(err))
+  } finally {
+    set(loading, false)
+  }
+}
+
+async function handleLaunch(): Promise<void> {
+  set(busyAction, 'launch')
+  set(feedbackAtom, null)
+  try {
+    const res = await plugin.request('work.launch', read(launchPayloadAtom))
+    set(feedbackAtom, {
+      tone: res.ok ? 'success' : 'warning',
+      text: res.message
+    })
+    if (res.ok) {
+      set(requirementAtom, '')
+    }
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `启动失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
+async function handleReturnTakeover(worktreeId: string): Promise<void> {
+  set(busyAction, `return:${worktreeId}`)
+  set(feedbackAtom, null)
+  try {
+    const res = await plugin.request('work.takeover.return', { worktreeId })
+    set(feedbackAtom, {
+      tone: res.ok ? 'success' : 'warning',
+      text: res.message
+    })
+    if (res.ok) {
+      await refreshBootstrap()
+    }
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `归还失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
+async function handleKeepTakeover(worktreeId: string): Promise<void> {
+  set(busyAction, `keep:${worktreeId}`)
+  set(feedbackAtom, null)
+  try {
+    await plugin.request('work.takeover.keep', { worktreeId })
+    set(feedbackAtom, {
+      tone: 'neutral',
+      text: '已标记为保留在 Bot 下，后续仍可随时归还。'
+    })
+    await refreshBootstrap()
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `操作失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
+async function handleOpenWorkspace(workspaceId: string): Promise<void> {
+  set(busyAction, `open:${workspaceId}`)
+  try {
+    await plugin.request('work.workspace.open', { workspaceId })
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `打开工作区失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
+async function handleSyncSkills(): Promise<void> {
+  set(busyAction, 'sync-skills')
+  set(feedbackAtom, null)
+  try {
+    const targets = read(skillTargetsAtom).map((t) => t.id)
+    const fallbackTargets = read(settingsAtom)
+      .skillSyncTargets.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const res = await plugin.request('work.skill.sync', {
+      targets: targets.length > 0 ? targets : fallbackTargets
+    })
+    set(skillTargetsAtom, res.synced)
+    set(feedbackAtom, {
+      tone: 'success',
+      text: `已同步 /work 技能到 ${res.synced.length} 个目标。`
+    })
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `同步失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
+function skillTone(status: SkillSyncTargetStatus['status']): Tone {
+  if (status === 'installed') return 'success'
+  if (status === 'outdated') return 'warning'
+  return 'neutral'
+}
+
+function skillStatusLabel(status: SkillSyncTargetStatus['status']): string {
+  if (status === 'installed') return '已同步'
+  if (status === 'outdated') return '待更新'
+  return '未安装'
+}
+
 export function setup(ctx: PanelContext): void {
-  ctx.subscriptions.push(plugin.on('counter.changed', (payload) => set(total, payload.total)))
-  void plugin.request('counter.get').then((answer) => set(total, answer.total))
+  ctx.subscriptions.push(
+    plugin.on('work.stateChanged', (payload) => {
+      set(takeoversAtom, payload.takeovers)
+      if (payload.skillTargets.length > 0) {
+        set(skillTargetsAtom, payload.skillTargets)
+      }
+      set(activeWorkspaceIdAtom, payload.activeWorkspaceId)
+    })
+  )
+  void refreshBootstrap()
 }
 
-export default function Panel() {
-  const value = read(total)
-  const by = read(step)
+const WORK_COMMAND_CHEATSHEET = [
+  '/work quick <任务>                           # 快捷直办（Bot 工作区）',
+  '/work op [项目] <需求> [--multi] [--agents]  # 操作员（保留在项目下）',
+  '/work take [项目] <需求> [--multi] [--existing] # 移交（挂 Bot 下，可归还）',
+  '/work return [工作区]                        # 归还移交工作区到项目',
+  '/work status                                 # 查看移交与多线状态'
+].join('\n')
+
+function LauncherTab() {
+  const mode = read(modeAtom)
+  const projects = read(projectsAtom)
+  const selectedProject = read(selectedProjectAtom)
+  const multiLine = read(multiLineAtom)
+  const agents = read(agentsAtom)
+  const bots = read(botsAtom)
+  const dispatchTarget = read(dispatchTargetAtom)
+  const selectedBot = read(selectedBotAtom)
+  const requirement = read(requirementAtom)
+  const busy = read(busyAction)
+  const preview = read(commandPreviewAtom)
+  const existingWts = read(existingWorktreesForProjectAtom)
+  const rawTakeoverTarget = read(takeoverTargetAtom)
+
+  const projectOptions = projects.map((p) => ({
+    value: p.id,
+    label: `[${p.kind === 'git' ? 'Git' : 'Folder'}] ${p.name}`
+  }))
+  const projectValue = projectOptions.some((o) => o.value === selectedProject?.id)
+    ? selectedProject?.id
+    : undefined
+
+  const botOptions = bots.map((b) => ({
+    value: b.name,
+    label: b.paused ? `${b.name} (${b.agent} · paused)` : `${b.name} (${b.agent})`
+  }))
+  const botValue = botOptions.some((o) => o.value === selectedBot) ? selectedBot : undefined
+
+  const takeoverOptions = [
+    { value: 'new', label: '新建 task/<slug> 任务工作区（推荐）' },
+    ...existingWts.map((w) => ({
+      value: w.id,
+      label: `接管已有工作区：${w.name} (${w.branch ?? 'detached'})`
+    }))
+  ]
+  const takeoverValue = takeoverOptions.some((o) => o.value === rawTakeoverTarget)
+    ? rawTakeoverTarget
+    : 'new'
+
+  const isFolderBlocked =
+    mode !== 'quick' &&
+    selectedProject?.kind === 'folder' &&
+    (mode === 'take' || multiLine)
+
+  const missingProject = mode !== 'quick' && !selectedProject
+  const missingBot = dispatchTarget === 'bot' && !selectedBot.trim()
+  const missingRequirement = requirement.trim().length === 0
+  const canLaunch = !busy && !isFolderBlocked && !missingProject && !missingBot && !missingRequirement
+
   return (
-    <Stack gap="md">
-      <Row justify="between">
-        <Heading>Counter</Heading>
-        <Badge tone="accent">{value === null ? '-' : value}</Badge>
-      </Row>
-      <Row gap="xs">
-        <Button onPress={add}>Add {by}</Button>
-        <Button variant="ghost" onPress={() => update(step, (n) => (n === 1 ? 10 : 1))}>
-          Step {by === 1 ? 10 : 1}
+    <Stack gap="sm">
+      <RadioGroup
+        label="工作模式"
+        value={mode}
+        onChange={(value) => {
+          set(modeAtom, value as WorkMode)
+          set(takeoverTargetAtom, 'new')
+        }}
+        options={[
+          {
+            value: 'quick',
+            label: '快捷直办 (Quick)',
+            description: '在 Bot 自身工作区处理文档、调研或非代码任务'
+          },
+          {
+            value: 'op',
+            label: '操作员 (Operator)',
+            description: 'Bot 负责编排，代码工作区留在项目侧栏树下'
+          },
+          {
+            value: 'take',
+            label: '移交 (Takeover)',
+            description: '任务工作区暂挂 Bot 下，完成后可一键归还项目'
+          }
+        ]}
+      />
+
+      {mode !== 'quick' ? (
+        <Stack gap="sm">
+          <Select
+            label="目标项目"
+            placeholder={projects.length === 0 ? '未检测到已注册项目' : '选择一个项目'}
+            value={projectValue}
+            disabled={projects.length === 0}
+            options={projectOptions}
+            onChange={(val) => {
+              set(selectedProjectIdAtom, val)
+              set(takeoverTargetAtom, 'new')
+            }}
+          />
+
+          {selectedProject?.kind === 'folder' ? (
+            <Callout tone="warning" title="普通文件夹工作区限制" icon="warning">
+              <Text size="xs">
+                Folder 项目不能执行 git worktree 或 --parent-worktree 移交。可使用快捷直办或操作员模式直接协作，或在确认后手动 git init。
+              </Text>
+            </Callout>
+          ) : null}
+
+          <Switch
+            label="启用多线开发 (--multi)"
+            checked={multiLine}
+            onChange={(checked) => set(multiLineAtom, checked)}
+          />
+
+          {multiLine ? (
+            <Box padding="sm" border radius="md" background="muted" gap="xs">
+              <Input
+                label="多线 Agent 列表"
+                value={read(multiAgentsInputAtom)}
+                placeholder="claude,codex"
+                onChange={(val) => set(multiAgentsInputAtom, val)}
+              />
+              {agents.length > 0 ? (
+                <Text muted size="xs">
+                  已安装 Agent：{agents.map((a) => a.id).join(', ')}
+                </Text>
+              ) : null}
+              <Switch
+                label="使用长期缓冲池 (--pool)"
+                checked={read(usePoolAtom)}
+                onChange={(checked) => set(usePoolAtom, checked)}
+              />
+            </Box>
+          ) : null}
+
+          {mode === 'take' ? (
+            <Stack gap="xs">
+              <Select
+                label="移交目标"
+                value={takeoverValue}
+                options={takeoverOptions}
+                onChange={(val) => set(takeoverTargetAtom, val)}
+              />
+              <Text muted size="xs">
+                默认新建独立任务分支 task/&lt;slug&gt;，不影响项目主工作区；--master 仅支持在 CLI 显式触发。
+              </Text>
+            </Stack>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      <Separator />
+
+      <RadioGroup
+        label="派发方式"
+        orientation="horizontal"
+        value={dispatchTarget}
+        onChange={(value) => set(dispatchTargetAtom, value as DispatchTarget)}
+        options={[
+          { value: 'bot', label: '派发给 Bot (handoff)' },
+          { value: 'active-terminal', label: '注入 /work 到当前终端' }
+        ]}
+      />
+
+      {dispatchTarget === 'bot' ? (
+        <Select
+          label="目标 Bot"
+          placeholder={bots.length === 0 ? '未检测到 Bot' : '选择负责执行的 Bot'}
+          value={botValue}
+          disabled={bots.length === 0}
+          options={botOptions}
+          onChange={(val) => set(selectedBotAtom, val)}
+        />
+      ) : (
+        <Text muted size="xs">
+          当前终端：{read(activeTerminalIdAtom) ?? '未检测到聚焦终端'}
+        </Text>
+      )}
+
+      <Textarea
+        label="任务需求"
+        rows={3}
+        value={requirement}
+        placeholder="输入要完成的需求、修复或调研目标..."
+        onChange={(val) => set(requirementAtom, val)}
+      />
+
+      <Stack gap="xs">
+        <Text size="xs" muted>
+          命令预览
+        </Text>
+        <Code block>{preview}</Code>
+      </Stack>
+
+      <Row justify="between" align="center">
+        <Button
+          tone="accent"
+          icon="rocket"
+          disabled={!canLaunch}
+          onPress={handleLaunch}
+        >
+          {busy === 'launch' ? '启动中...' : '启动工作模式'}
         </Button>
       </Row>
-      <Text muted size="xs">
-        src/worker.ts keeps the total in storage. Edit either file and save: Orca reloads it.
-      </Text>
+    </Stack>
+  )
+}
+
+function TakeoversTab() {
+  const takeovers = read(takeoversAtom)
+  const busy = read(busyAction)
+
+  if (takeovers.length === 0) {
+    return (
+      <EmptyState
+        icon="branch"
+        title="暂无进行中的移交工作区"
+        description="通过 /work take 或移交模式挂到 Bot 下的工作区会自动出现在这里，支持一键归还到原项目。"
+      />
+    )
+  }
+
+  return (
+    <Stack gap="sm">
+      {takeovers.map((item) => (
+        <Card
+          key={item.worktreeId}
+          title={item.displayName}
+          description={`${item.projectName} · ${item.branch || 'detached'}`}
+        >
+          <Stack gap="xs">
+            <Row gap="xs" wrap>
+              <Badge tone="accent">Bot: {item.botName}</Badge>
+              <Badge tone={item.kept ? 'neutral' : 'warning'}>
+                {item.kept ? '已保留' : '待归还'}
+              </Badge>
+              <Badge tone="neutral">
+                {item.source === 'tracked' ? '已记录' : '自动发现'}
+              </Badge>
+            </Row>
+            <Text size="xs" muted>
+              原归属：{item.originParentLabel}
+            </Text>
+            {item.childWorktreeIds.length > 0 ? (
+              <Text size="xs" muted>
+                关联子工作区：{item.childWorktreeIds.length} 个（归还时自动处理）
+              </Text>
+            ) : null}
+            <Row gap="xs" wrap>
+              <Button
+                size="sm"
+                tone="accent"
+                icon="upload"
+                disabled={busy !== null}
+                onPress={() => handleReturnTakeover(item.worktreeId)}
+              >
+                归还到项目
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                icon="folder"
+                disabled={busy !== null}
+                onPress={() => handleOpenWorkspace(item.worktreeId)}
+              >
+                打开
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy !== null || item.kept}
+                onPress={() => handleKeepTakeover(item.worktreeId)}
+              >
+                保留在 Bot 下
+              </Button>
+            </Row>
+          </Stack>
+        </Card>
+      ))}
+    </Stack>
+  )
+}
+
+function SkillTab() {
+  const targets = read(skillTargetsAtom)
+  const busy = read(busyAction)
+
+  return (
+    <Stack gap="sm">
+      <Card
+        title="内置通用 /work 技能同步"
+        description="将插件内置的 /work 技能同步到全局 Agent 技能目录及 Bot 技能目录，在任意对话窗口即可输入 /work。"
+      >
+        <Stack gap="xs">
+          {targets.length === 0 ? (
+            <Text size="xs" muted>
+              未检测到可同步的技能目录。
+            </Text>
+          ) : (
+            targets.map((target) => (
+              <Row key={target.id} justify="between" align="center" gap="xs">
+                <Stack gap="none">
+                  <Text size="sm" weight="medium">
+                    {target.label}
+                  </Text>
+                  <Text size="xs" muted>
+                    {target.fileCount > 0 ? `${target.fileCount} 个文件` : '尚未同步'}
+                  </Text>
+                </Stack>
+                <Badge tone={skillTone(target.status)}>
+                  {skillStatusLabel(target.status)}
+                </Badge>
+              </Row>
+            ))
+          )}
+          <Row justify="start">
+            <Button
+              tone="accent"
+              icon="download"
+              disabled={busy !== null}
+              onPress={handleSyncSkills}
+            >
+              {busy === 'sync-skills' ? '同步中...' : '同步 /work 技能'}
+            </Button>
+          </Row>
+        </Stack>
+      </Card>
+
+      <Card title="/work 命令速查">
+        <Code block>{WORK_COMMAND_CHEATSHEET}</Code>
+      </Card>
+    </Stack>
+  )
+}
+
+export default function WorkModesPanel() {
+  const isLoading = read(loading)
+  const err = read(loadError)
+  const takeovers = read(takeoversAtom)
+  const feedback = read(feedbackAtom)
+  const warnings = read(warningsList)
+  const tab = read(activeTab)
+
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Row gap="xs" align="center">
+          <Heading level={2}>Work Modes</Heading>
+          <Badge tone={takeovers.length > 0 ? 'warning' : 'neutral'}>
+            {takeovers.length > 0 ? `${takeovers.length} 移交中` : '0 移交'}
+          </Badge>
+        </Row>
+        <IconButton
+          icon="refresh"
+          label="刷新状态"
+          variant="ghost"
+          size="sm"
+          disabled={isLoading}
+          onPress={refreshBootstrap}
+        />
+      </Row>
+
+      {err ? (
+        <Callout tone="danger" title="加载失败" icon="error">
+          <Text size="xs">{err}</Text>
+        </Callout>
+      ) : null}
+
+      {feedback ? (
+        <Text tone={feedback.tone} size="sm">
+          {feedback.text}
+        </Text>
+      ) : null}
+
+      {warnings.length > 0 ? (
+        <Callout tone="warning" title="部分上下文不可用" icon="warning">
+          <Text size="xs">{warnings[0]}</Text>
+        </Callout>
+      ) : null}
+
+      {isLoading ? (
+        <Spinner label="正在加载 Work Modes..." />
+      ) : (
+        <Tabs
+          label="Work Modes 视图"
+          value={tab}
+          onChange={(nextTab) => set(activeTab, nextTab)}
+        >
+          <Tab value="launcher" label="启动" icon="rocket">
+            <LauncherTab />
+          </Tab>
+          <Tab value="takeovers" label="移交" icon="branch">
+            <TakeoversTab />
+          </Tab>
+          <Tab value="skill" label="技能" icon="book">
+            <SkillTab />
+          </Tab>
+        </Tabs>
+      )}
     </Stack>
   )
 }
