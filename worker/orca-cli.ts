@@ -29,6 +29,12 @@ export type RawWorktreePsEntry = {
   bot: string | null
   botHome: boolean
   selector: string
+  hasHostSidebarActivity: boolean
+  status: string
+  sidebarStatus: string
+  linkedPrState: string | null
+  linkedPrNumber: number | null
+  lastActivityAt: number | null
 }
 
 export type StoredTakeoverEntry = {
@@ -43,6 +49,7 @@ export type StoredTakeoverEntry = {
   botWorktreeId?: string
   originParentWorktreeId: string | null
   originParentLabel?: string
+  isMainWorktree?: boolean
   kept?: boolean
   recordedAt: number
 }
@@ -293,6 +300,9 @@ export function parseWorktreePs(stdout: string): RawWorktreePsEntry[] {
     const addressObj = row.address && typeof row.address === 'object'
       ? (row.address as Record<string, unknown>)
       : null
+    const linkedPrObj = row.linkedPR && typeof row.linkedPR === 'object'
+      ? (row.linkedPR as Record<string, unknown>)
+      : null
 
     const parentSelector = asNullableString(parentObj?.selector)
     const fallbackSelector = workspaceKind === 'folder-workspace' || worktreeId.startsWith('folder:')
@@ -313,7 +323,16 @@ export function parseWorktreePs(stdout: string): RawWorktreePsEntry[] {
       displayName: asString(row.displayName, asString(row.repo, worktreeId)),
       bot: asNullableString(row.bot),
       botHome: Boolean(row.botHome),
-      selector: asString(addressObj?.worktree, fallbackSelector)
+      selector: asString(addressObj?.worktree, fallbackSelector),
+      hasHostSidebarActivity: Boolean(row.hasHostSidebarActivity),
+      status: asString(row.status, 'inactive'),
+      sidebarStatus: asString(row.sidebarStatus, 'inactive'),
+      linkedPrState: linkedPrObj ? asNullableString(linkedPrObj.state) : null,
+      linkedPrNumber:
+        linkedPrObj && typeof linkedPrObj.number === 'number'
+          ? linkedPrObj.number
+          : null,
+      lastActivityAt: typeof row.lastActivityAt === 'number' ? row.lastActivityAt : null
     })
   }
   return entries
@@ -386,11 +405,12 @@ export function discoverTakeoversFromWorktrees(
 
   const childrenByParent = new Map<string, Set<string>>()
   for (const wt of worktrees) {
-    if (wt.parentWorktreeId) {
-      let set = childrenByParent.get(wt.parentWorktreeId)
+    const wtParentId = wt.parentWorktreeId ?? wt.parentSelector?.replace(/^id:/, '') ?? null
+    if (wtParentId) {
+      let set = childrenByParent.get(wtParentId)
       if (!set) {
         set = new Set<string>()
-        childrenByParent.set(wt.parentWorktreeId, set)
+        childrenByParent.set(wtParentId, set)
       }
       set.add(wt.worktreeId)
     }
@@ -437,6 +457,23 @@ export function discoverTakeoversFromWorktrees(
     }
 
     const childIds = Array.from(childrenByParent.get(wt.worktreeId) ?? [])
+    const prStateLower = wt.linkedPrState?.toLowerCase() ?? null
+    const isStale =
+      !wt.isMainWorktree &&
+      !stored &&
+      (prStateLower === 'merged' ||
+        prStateLower === 'closed' ||
+        (!wt.hasHostSidebarActivity && wt.status === 'inactive'))
+    let staleReason: string | null = null
+    if (isStale) {
+      if (prStateLower === 'merged') {
+        staleReason = wt.linkedPrNumber ? `PR #${wt.linkedPrNumber} 已合并` : '关联 PR 已合并'
+      } else if (prStateLower === 'closed') {
+        staleReason = wt.linkedPrNumber ? `PR #${wt.linkedPrNumber} 已关闭` : '关联 PR 已关闭'
+      } else {
+        staleReason = '侧栏已休眠 / 非活跃'
+      }
+    }
 
     takeovers.push({
       worktreeId: wt.worktreeId,
@@ -453,7 +490,12 @@ export function discoverTakeoversFromWorktrees(
       childWorktreeIds: childIds,
       kept: Boolean(stored?.kept),
       source: stored ? 'tracked' : 'discovered',
-      recordedAt: stored?.recordedAt ?? null
+      recordedAt: stored?.recordedAt ?? null,
+      isMainWorktree: wt.isMainWorktree,
+      isStale,
+      staleReason,
+      hasHostSidebarActivity: wt.hasHostSidebarActivity,
+      linkedPrState: wt.linkedPrState
     })
   }
 

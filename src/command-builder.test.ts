@@ -63,6 +63,16 @@ describe('command-builder', () => {
       }),
       '/work take "my project" "Refactor sidebar" --multi --agents claude,codex --existing feat/sidebar'
     )
+
+    assert.equal(
+      buildWorkCommand({
+        mode: 'take',
+        projectName: 'demo-app',
+        requirement: 'Full repo refactor',
+        takeoverTarget: 'master'
+      }),
+      '/work take demo-app "Full repo refactor" --master'
+    )
   })
 
   test('buildHandoffBody includes structured dispatch header and mode protocol', () => {
@@ -102,5 +112,55 @@ describe('command-builder', () => {
     assert.match(body, /- Master worktree: id:repo-1::\/work\/demo-app/)
     assert.match(body, /## Requirement\nAdd retry backoff/)
     assert.match(body, /Return to Project, Keep under Bot, or Merge & Clean Up/)
+  })
+
+  test('buildHandoffBody formats master takeover and op post-create lineage guardrail', () => {
+    const masterBody = buildHandoffBody({
+      mode: 'take',
+      requirement: 'Move whole repo to Bot',
+      projectName: 'demo-app',
+      takeoverTarget: 'master',
+      masterWorkspace: {
+        id: 'repo-1::/work/demo-app',
+        kind: 'worktree',
+        name: 'main',
+        project: 'demo-app',
+        projectId: 'repo-1',
+        path: '/work/demo-app',
+        branch: 'main',
+        hostId: 'local',
+        isMainWorktree: true,
+        selector: 'id:repo-1::/work/demo-app'
+      }
+    })
+    assert.match(masterBody, /- Command: \/work take demo-app "Move whole repo to Bot" --master/)
+    assert.match(masterBody, /- Takeover target: project main worktree \(id:repo-1::\/work\/demo-app\)/)
+    assert.match(masterBody, /- Origin parent: none \(--no-parent\)/)
+    assert.match(
+      masterBody,
+      /Verify clean main working tree \(`git status --porcelain` empty\), then run `orca worktree set --worktree id:repo-1::\/work\/demo-app --parent-worktree current`\./
+    )
+
+    const opBody = buildHandoffBody({
+      mode: 'op',
+      requirement: 'Add audit log',
+      projectName: 'demo-app',
+      masterWorkspace: {
+        id: 'repo-1::/work/demo-app',
+        kind: 'worktree',
+        name: 'main',
+        project: 'demo-app',
+        projectId: 'repo-1',
+        path: '/work/demo-app',
+        branch: 'main',
+        hostId: 'local',
+        isMainWorktree: true,
+        selector: 'id:repo-1::/work/demo-app'
+      }
+    })
+    assert.match(opBody, /orca worktree ps --json/)
+    assert.match(opBody, /parent\.selector/)
+    assert.match(opBody, /folder:<uuid>/)
+    assert.match(opBody, /orca worktree set --worktree <selector> --parent-worktree "id:repo-1::\/work\/demo-app"/)
   })
 })

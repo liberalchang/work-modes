@@ -4,7 +4,7 @@ export type MultiLineStrategy = 'temp-branch' | 'pool'
 
 export type DispatchTarget = 'bot' | 'active-terminal'
 
-export type TakeoverTargetMode = 'new' | 'existing'
+export type TakeoverTargetMode = 'new' | 'master' | 'existing'
 
 export type ProjectSummary = {
   id: string
@@ -61,6 +61,11 @@ export type TakeoverRecord = {
   kept: boolean
   source: 'tracked' | 'discovered'
   recordedAt: number | null
+  isMainWorktree: boolean
+  isStale: boolean
+  staleReason?: string | null
+  hasHostSidebarActivity?: boolean
+  linkedPrState?: string | null
 }
 
 export type SkillSyncStatusKind = 'installed' | 'outdated' | 'missing'

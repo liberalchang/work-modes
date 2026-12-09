@@ -6,6 +6,7 @@ import {
   Callout,
   Card,
   Code,
+  Collapsible,
   derived,
   EmptyState,
   Heading,
@@ -133,7 +134,12 @@ const launchPayloadAtom = derived<LaunchPayload>(() => {
   const agents = multiLine ? normalizeAgentList(read(multiAgentsInputAtom)) : []
   const strategy: MultiLineStrategy = read(usePoolAtom) ? 'pool' : 'temp-branch'
   const rawTakeoverTarget = read(takeoverTargetAtom)
-  const isExisting = mode === 'take' && rawTakeoverTarget !== 'new' && rawTakeoverTarget.length > 0
+  const isMaster = mode === 'take' && rawTakeoverTarget === 'master'
+  const isExisting =
+    mode === 'take' &&
+    rawTakeoverTarget !== 'new' &&
+    rawTakeoverTarget !== 'master' &&
+    rawTakeoverTarget.length > 0
   const existingWt = isExisting
     ? read(existingWorktreesForProjectAtom).find((w) => w.id === rawTakeoverTarget) ?? null
     : null
@@ -146,7 +152,7 @@ const launchPayloadAtom = derived<LaunchPayload>(() => {
     multiLine,
     agents,
     strategy,
-    takeoverTarget: isExisting ? 'existing' : 'new',
+    takeoverTarget: isMaster ? 'master' : isExisting ? 'existing' : 'new',
     existingWorktreeId: isExisting ? (existingWt?.id ?? rawTakeoverTarget) : null,
     existingWorktreeLabel: isExisting ? (existingWt?.branch || existingWt?.name || rawTakeoverTarget) : null,
     botName: read(dispatchTargetAtom) === 'bot' ? (read(selectedBotAtom) || null) : null,
@@ -257,6 +263,29 @@ async function handleReturnTakeover(worktreeId: string): Promise<void> {
   }
 }
 
+async function handleReturnBatch(worktreeIds: string[]): Promise<void> {
+  if (worktreeIds.length === 0) return
+  set(busyAction, 'return-batch')
+  set(feedbackAtom, null)
+  try {
+    const res = await plugin.request('work.takeover.returnBatch', { worktreeIds })
+    set(feedbackAtom, {
+      tone: res.ok ? 'success' : 'warning',
+      text: res.message
+    })
+    if (res.returned > 0) {
+      await refreshBootstrap()
+    }
+  } catch (err) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `批量归还失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  } finally {
+    set(busyAction, null)
+  }
+}
+
 async function handleKeepTakeover(worktreeId: string): Promise<void> {
   set(busyAction, `keep:${worktreeId}`)
   set(feedbackAtom, null)
@@ -356,11 +385,11 @@ export function setup(ctx: PanelContext): void {
 }
 
 const WORK_COMMAND_CHEATSHEET = [
-  '/work quick <任务>                           # 快捷直办（Bot 工作区）',
-  '/work op [项目] <需求> [--multi] [--agents]  # 操作员（保留在项目下）',
-  '/work take [项目] <需求> [--multi] [--existing] # 移交（挂 Bot 下，可归还）',
-  '/work return [工作区]                        # 归还移交工作区到项目',
-  '/work status                                 # 查看移交与多线状态'
+  '/work quick <任务>                                      # 快捷直办（Bot 工作区）',
+  '/work op [项目] <需求> [--multi] [--agents]             # 操作员（保留在项目下）',
+  '/work take [项目] <需求> [--multi] [--existing|--master] # 移交（挂 Bot 下，可归还）',
+  '/work return [工作区]                                   # 归还移交工作区到项目',
+  '/work status                                            # 查看移交与多线状态'
 ].join('\n')
 
 function LauncherTab() {
@@ -392,8 +421,11 @@ function LauncherTab() {
   }))
   const botValue = botOptions.some((o) => o.value === selectedBot) ? selectedBot : undefined
 
+  const selectedAgents = normalizeAgentList(read(multiAgentsInputAtom))
+
   const takeoverOptions = [
-    { value: 'new', label: '新建 task/<slug> 任务工作区（推荐）' },
+    { value: 'new', label: '新建 task/<slug> 任务工作区（推荐 · 项目主入口留在项目区）' },
+    { value: 'master', label: '移交项目主工作区（整棵项目暂移入 Bot 下，完成后可一键归还）' },
     ...existingWts.map((w) => ({
       value: w.id,
       label: `接管已有工作区：${w.name} (${w.branch ?? 'detached'})`
@@ -478,9 +510,29 @@ function LauncherTab() {
                 onChange={(val) => set(multiAgentsInputAtom, val)}
               />
               {agents.length > 0 ? (
-                <Text muted size="xs">
-                  已安装 Agent：{agents.map((a) => a.id).join(', ')}
-                </Text>
+                <Row gap="xs" wrap>
+                  {agents.map((agent) => {
+                    const agentIdLower = agent.id.toLowerCase()
+                    const selected = selectedAgents.includes(agentIdLower)
+                    return (
+                      <Button
+                        key={agent.id}
+                        size="sm"
+                        variant={selected ? 'solid' : 'outline'}
+                        tone={selected ? 'accent' : 'neutral'}
+                        icon={selected ? 'check' : 'add'}
+                        onPress={() => {
+                          const next = selected
+                            ? selectedAgents.filter((id) => id !== agentIdLower).join(',')
+                            : normalizeAgentList([...selectedAgents, agent.id]).join(',')
+                          set(multiAgentsInputAtom, next)
+                        }}
+                      >
+                        {agent.id}
+                      </Button>
+                    )
+                  })}
+                </Row>
               ) : null}
               <Switch
                 label="使用长期缓冲池 (--pool)"
@@ -498,9 +550,17 @@ function LauncherTab() {
                 options={takeoverOptions}
                 onChange={(val) => set(takeoverTargetAtom, val)}
               />
-              <Text muted size="xs">
-                默认新建独立任务分支 task/&lt;slug&gt;，不影响项目主工作区；--master 仅支持在 CLI 显式触发。
-              </Text>
+              {takeoverValue === 'master' ? (
+                <Callout tone="warning" icon="warning" title="整棵项目主工作区移交说明">
+                  <Text size="xs">
+                    要求项目主工作区 Git 工作树干净（无未提交改动）；移交后整棵项目会暂时从项目侧栏移入 Bot 树下，完成后可在「移交」页签一键归还。
+                  </Text>
+                </Callout>
+              ) : (
+                <Text muted size="xs">
+                  默认新建独立任务分支 task/&lt;slug&gt;，不影响项目主工作区；也可按需移交项目主工作区或接管已有工作区。
+                </Text>
+              )}
             </Stack>
           ) : null}
         </Stack>
@@ -566,8 +626,10 @@ function LauncherTab() {
 function TakeoversTab() {
   const takeovers = read(takeoversAtom)
   const busy = read(busyAction)
+  const activeTakeovers = takeovers.filter((t) => !t.isStale)
+  const staleTakeovers = takeovers.filter((t) => t.isStale)
 
-  if (takeovers.length === 0) {
+  if (activeTakeovers.length === 0 && staleTakeovers.length === 0) {
     return (
       <EmptyState
         icon="branch"
@@ -579,7 +641,15 @@ function TakeoversTab() {
 
   return (
     <Stack gap="sm">
-      {takeovers.map((item) => (
+      {activeTakeovers.length === 0 && staleTakeovers.length > 0 ? (
+        <Callout tone="neutral" icon="info" title="当前无活跃移交工作区">
+          <Text size="xs">
+            当前没有活跃的 Bot 移交工作区，下方仅保留历史或已在侧栏休眠的 Bot 工作树。
+          </Text>
+        </Callout>
+      ) : null}
+
+      {activeTakeovers.map((item) => (
         <Card
           key={item.worktreeId}
           title={item.displayName}
@@ -588,6 +658,7 @@ function TakeoversTab() {
           <Stack gap="xs">
             <Row gap="xs" wrap>
               <Badge tone="accent">Bot: {item.botName}</Badge>
+              {item.isMainWorktree ? <Badge tone="warning">主工作区</Badge> : null}
               <Badge tone={item.kept ? 'neutral' : 'warning'}>
                 {item.kept ? '已保留' : '待归还'}
               </Badge>
@@ -634,6 +705,48 @@ function TakeoversTab() {
           </Stack>
         </Card>
       ))}
+
+      {staleTakeovers.length > 0 ? (
+        <Collapsible title={`历史 / 休眠工作树 (${staleTakeovers.length} 个)`} defaultOpen={false}>
+          <Stack gap="xs">
+            <Text size="xs" muted>
+              这些工作树关联的 PR 已合并或已在侧栏休眠，归还操作只恢复项目归属，绝不删除任何本地文件或分支。
+            </Text>
+            <Row justify="start">
+              <Button
+                size="sm"
+                variant="outline"
+                tone="accent"
+                icon="upload"
+                disabled={busy !== null}
+                onPress={() => handleReturnBatch(staleTakeovers.map((s) => s.worktreeId))}
+              >
+                {busy === 'return-batch' ? '归还中...' : '一键全部归还到项目'}
+              </Button>
+            </Row>
+            {staleTakeovers.map((item) => (
+              <Row key={item.worktreeId} justify="between" align="center" gap="xs">
+                <Stack gap="none">
+                  <Text size="sm" weight="medium">
+                    {item.displayName}
+                  </Text>
+                  <Text size="xs" muted>
+                    {item.projectName} · {item.staleReason ?? '非活跃'}
+                  </Text>
+                </Stack>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy !== null}
+                  onPress={() => handleReturnTakeover(item.worktreeId)}
+                >
+                  归还
+                </Button>
+              </Row>
+            ))}
+          </Stack>
+        </Collapsible>
+      ) : null}
     </Stack>
   )
 }
@@ -715,6 +828,7 @@ export default function WorkModesPanel() {
   const isLoading = read(loading)
   const err = read(loadError)
   const takeovers = read(takeoversAtom)
+  const activeTakeovers = takeovers.filter((t) => !t.isStale)
   const feedback = read(feedbackAtom)
   const warnings = read(warningsList)
   const tab = read(activeTab)
@@ -730,8 +844,8 @@ export default function WorkModesPanel() {
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
           <Heading level={2}>Work Modes</Heading>
-          <Badge tone={takeovers.length > 0 ? 'warning' : 'neutral'}>
-            {takeovers.length > 0 ? `${takeovers.length} 移交中` : '0 移交'}
+          <Badge tone={activeTakeovers.length > 0 ? 'warning' : 'neutral'}>
+            {activeTakeovers.length > 0 ? `${activeTakeovers.length} 移交中` : '0 移交'}
           </Badge>
         </Row>
         <IconButton

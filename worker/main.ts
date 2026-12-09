@@ -66,6 +66,7 @@ function parseStoredTakeovers(raw: JsonValue | null): Record<string, StoredTakeo
         typeof obj.originParentWorktreeId === 'string' ? obj.originParentWorktreeId : null,
       originParentLabel:
         typeof obj.originParentLabel === 'string' ? obj.originParentLabel : undefined,
+      isMainWorktree: Boolean(obj.isMainWorktree),
       kept: Boolean(obj.kept),
       recordedAt: typeof obj.recordedAt === 'number' ? obj.recordedAt : Date.now()
     }
@@ -88,6 +89,7 @@ function serializeStoredTakeovers(map: Record<string, StoredTakeoverEntry>): Jso
       botWorktreeId: entry.botWorktreeId ?? null,
       originParentWorktreeId: entry.originParentWorktreeId,
       originParentLabel: entry.originParentLabel ?? null,
+      isMainWorktree: Boolean(entry.isMainWorktree),
       kept: Boolean(entry.kept),
       recordedAt: entry.recordedAt
     }
@@ -113,7 +115,10 @@ function buildFallbackTakeoversFromStorage(
     childWorktreeIds: [],
     kept: Boolean(entry.kept),
     source: 'tracked',
-    recordedAt: entry.recordedAt
+    recordedAt: entry.recordedAt,
+    isMainWorktree: Boolean(entry.isMainWorktree),
+    isStale: false,
+    staleReason: null
   }))
 }
 
@@ -161,14 +166,20 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
   }
 
   async function updateStatusBar(takeovers: readonly TakeoverRecord[]): Promise<void> {
-    const activeCount = takeovers.length
-    const unkeptCount = takeovers.filter((item) => !item.kept).length
+    const activeTakeovers = takeovers.filter((item) => !item.isStale)
+    const staleCount = takeovers.length - activeTakeovers.length
+    const activeCount = activeTakeovers.length
+    const unkeptActiveCount = activeTakeovers.filter((item) => !item.kept).length
     const text = activeCount > 0 ? `Work Modes · ${activeCount} 移交中` : 'Work Modes'
-    const tone = unkeptCount > 0 ? 'warning' : activeCount > 0 ? 'accent' : 'neutral'
-    const tooltip =
-      activeCount > 0
-        ? `Work Modes: ${activeCount} active takeover(s) (${unkeptCount} pending return)`
-        : 'Work Modes launcher & active takeovers'
+    const tone = unkeptActiveCount > 0 ? 'warning' : activeCount > 0 ? 'accent' : 'neutral'
+    let tooltip = 'Work Modes launcher & active takeovers'
+    if (activeCount > 0) {
+      tooltip = `Work Modes: ${activeCount} active takeover(s) (${unkeptActiveCount} pending return)${
+        staleCount > 0 ? `; ${staleCount} historical/dormant` : ''
+      }`
+    } else if (staleCount > 0) {
+      tooltip = `Work Modes: 0 active takeovers (${staleCount} historical/dormant)`
+    }
 
     try {
       await orca.host.call('statusBar.update', {
@@ -603,8 +614,27 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       body
     })
 
-    // Record takeover origin intent when taking over an existing worktree
-    if (normalizedInput.mode === 'take' && existingWorkspace) {
+    // Record takeover origin intent when taking over the project master or an existing worktree
+    if (normalizedInput.mode === 'take' && normalizedInput.takeoverTarget === 'master' && masterWorkspace) {
+      const storedMap = await readStoredTakeovers()
+      const wtKey = masterWorkspace.id
+      storedMap[wtKey] = {
+        worktreeId: wtKey,
+        selector: masterWorkspace.selector ?? formatWorktreeSelector(wtKey),
+        displayName: masterWorkspace.name,
+        branch: masterWorkspace.branch ?? '',
+        path: masterWorkspace.path,
+        repoId: masterWorkspace.projectId ?? project?.id ?? null,
+        projectName: project?.name ?? masterWorkspace.project ?? 'Project',
+        botName: targetBot,
+        originParentWorktreeId: null,
+        originParentLabel: 'Project top-level (--no-parent)',
+        isMainWorktree: true,
+        kept: false,
+        recordedAt: Date.now()
+      }
+      await writeStoredTakeovers(storedMap)
+    } else if (normalizedInput.mode === 'take' && existingWorkspace) {
       const storedMap = await readStoredTakeovers()
       const wtKey = existingWorkspace.id
       storedMap[wtKey] = {
@@ -620,6 +650,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         originParentLabel: masterWorkspace
           ? `${project?.name ?? 'Project'} / ${masterWorkspace.name}`
           : 'Project top-level (--no-parent)',
+        isMainWorktree: Boolean(existingWorkspace.isMainWorktree),
         kept: false,
         recordedAt: Date.now()
       }
@@ -642,30 +673,49 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     }
   })
 
-  orca.panels.handle('work.takeover.return', async (input) => {
+  async function returnSingleTakeover(
+    worktreeIdInput: string,
+    options?: {
+      targetParentId?: string | null
+      refresh?: boolean
+      rawWorktrees?: readonly RawWorktreePsEntry[]
+    }
+  ): Promise<{
+    ok: boolean
+    message: string
+    returnedChildren: number
+    cascadedWorktreeIds: string[]
+  }> {
     const storedMap = await readStoredTakeovers()
-    const rawWorktrees = await cli.listWorktrees()
+    const rawWorktrees = options?.rawWorktrees ?? (await cli.listWorktrees())
     const target = rawWorktrees.find(
-      (w) => w.worktreeId === input.worktreeId || w.selector === input.worktreeId
+      (w) => w.worktreeId === worktreeIdInput || w.selector === worktreeIdInput
     )
-    const stored = storedMap[input.worktreeId] ?? (target ? storedMap[target.worktreeId] : undefined)
+    const stored =
+      storedMap[worktreeIdInput] ?? (target ? storedMap[target.worktreeId] : undefined)
 
     if (!target && !stored) {
       return {
         ok: false,
-        message: `未找到需要归还的移交工作区：${input.worktreeId}`,
-        returnedChildren: 0
+        message: `未找到需要归还的移交工作区：${worktreeIdInput}`,
+        returnedChildren: 0,
+        cascadedWorktreeIds: []
       }
     }
 
     const worktreeId = target?.worktreeId ?? stored!.worktreeId
-    const worktreeSelector = target?.selector ?? stored?.selector ?? formatWorktreeSelector(worktreeId)
-    const botWorktreeId = target?.parentWorktreeId ?? stored?.botWorktreeId ?? null
+    const worktreeSelector =
+      target?.selector ?? stored?.selector ?? formatWorktreeSelector(worktreeId)
+    const botWorktreeId =
+      target?.parentWorktreeId ??
+      target?.parentSelector?.replace(/^id:/, '') ??
+      stored?.botWorktreeId ??
+      null
 
     // Resolve target parent: explicit override -> stored origin -> repo main worktree -> null (--no-parent)
     let resolvedParentId: string | null = null
-    if (input.targetParentId !== undefined) {
-      resolvedParentId = input.targetParentId
+    if (options?.targetParentId !== undefined) {
+      resolvedParentId = options.targetParentId
     } else if (stored && stored.originParentWorktreeId !== undefined) {
       resolvedParentId = stored.originParentWorktreeId
     } else if (target?.repoId) {
@@ -689,12 +739,14 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 
     // Cascade any unremoved child candidate worktrees that were parented under the Bot directly
     let returnedChildren = 0
+    const cascadedWorktreeIds: string[] = []
     const taskSlug = target?.branch.startsWith('task/')
       ? target.branch.slice('task/'.length)
       : null
     const relatedChildren = rawWorktrees.filter((w) => {
       if (w.worktreeId === worktreeId) return false
-      if (!botWorktreeId || w.parentWorktreeId !== botWorktreeId) return false
+      const childParentId = w.parentWorktreeId ?? w.parentSelector?.replace(/^id:/, '') ?? null
+      if (!botWorktreeId || childParentId !== botWorktreeId) return false
       const isMatchingTaskCandidate =
         Boolean(taskSlug) &&
         w.branch.startsWith(`ml/${taskSlug}/`) &&
@@ -712,6 +764,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         parentWorktreeSelector: worktreeSelector
       })
       returnedChildren += 1
+      cascadedWorktreeIds.push(child.worktreeId)
     }
 
     if (storedMap[worktreeId]) {
@@ -719,14 +772,102 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       await writeStoredTakeovers(storedMap)
     }
 
-    await refreshState({ queryCli: true, broadcast: true })
+    if (options?.refresh !== false) {
+      await refreshState({ queryCli: true, broadcast: true })
+    }
 
     return {
       ok: true,
       message: parentSelector
         ? `已将工作区归还到项目父节点（${parentEntry?.displayName ?? resolvedParentId}）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`
         : `已将工作区恢复为项目顶级工作区（--no-parent）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`,
-      returnedChildren
+      returnedChildren,
+      cascadedWorktreeIds
+    }
+  }
+
+  orca.panels.handle('work.takeover.return', async (input) => {
+    const res = await returnSingleTakeover(input.worktreeId, {
+      targetParentId: input.targetParentId,
+      refresh: true
+    })
+    return {
+      ok: res.ok,
+      message: res.message,
+      returnedChildren: res.returnedChildren
+    }
+  })
+
+  orca.panels.handle('work.takeover.returnBatch', async (input) => {
+    const uniqueIds = Array.from(new Set(input.worktreeIds.filter(Boolean)))
+    if (uniqueIds.length === 0) {
+      return {
+        ok: true,
+        returned: 0,
+        failed: 0,
+        message: '没有需要批量归还的工作区。'
+      }
+    }
+
+    const rawWorktrees = await cli.listWorktrees()
+    const byIdOrSelector = new Map<string, RawWorktreePsEntry>()
+    for (const wt of rawWorktrees) {
+      byIdOrSelector.set(wt.worktreeId, wt)
+      byIdOrSelector.set(wt.selector, wt)
+    }
+
+    // Sort: main worktrees first (--no-parent), then task/* roots, then other child worktrees
+    const priorityOf = (id: string): number => {
+      const wt = byIdOrSelector.get(id)
+      if (wt?.isMainWorktree) return 0
+      if (wt?.branch.startsWith('task/')) return 1
+      return 2
+    }
+    const sortedIds = [...uniqueIds].sort((a, b) => priorityOf(a) - priorityOf(b))
+
+    let returned = 0
+    let failed = 0
+    const handled = new Set<string>()
+
+    for (const id of sortedIds) {
+      const wt = byIdOrSelector.get(id)
+      const canonicalId = wt?.worktreeId ?? id
+      if (handled.has(canonicalId)) {
+        returned += 1
+        continue
+      }
+      try {
+        const res = await returnSingleTakeover(id, {
+          refresh: false,
+          rawWorktrees
+        })
+        if (res.ok) {
+          returned += 1
+          handled.add(canonicalId)
+          for (const cascadedId of res.cascadedWorktreeIds) {
+            handled.add(cascadedId)
+          }
+        } else {
+          failed += 1
+        }
+      } catch (err) {
+        failed += 1
+        orca.log(
+          `work.takeover.returnBatch failed for ${id}: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+    }
+
+    await refreshState({ queryCli: true, broadcast: true })
+
+    return {
+      ok: failed === 0,
+      returned,
+      failed,
+      message:
+        failed === 0
+          ? `已批量归还 ${returned} 个工作区到原项目（未删除任何本地文件或分支）。`
+          : `已归还 ${returned} 个工作区，${failed} 个归还失败（未删除任何本地文件或分支）。`
     }
   })
 
@@ -748,9 +889,14 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       repoId: existing?.repoId ?? target?.repoId ?? null,
       projectName: existing?.projectName ?? target?.repo ?? 'Project',
       botName: existing?.botName ?? 'Bot',
-      botWorktreeId: existing?.botWorktreeId ?? target?.parentWorktreeId ?? undefined,
+      botWorktreeId:
+        existing?.botWorktreeId ??
+        target?.parentWorktreeId ??
+        target?.parentSelector?.replace(/^id:/, '') ??
+        undefined,
       originParentWorktreeId: existing?.originParentWorktreeId ?? null,
       originParentLabel: existing?.originParentLabel,
+      isMainWorktree: existing?.isMainWorktree ?? target?.isMainWorktree ?? false,
       kept: true,
       recordedAt: existing?.recordedAt ?? Date.now()
     }
@@ -839,12 +985,28 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     if (takeovers.length === 0) {
       return 'No active takeover worktrees under any Bot.'
     }
-    return takeovers
-      .map(
-        (t) =>
-          `- ${t.displayName} (${t.branch || 'detached'}) | Project: ${t.projectName} | Bot: ${t.botName} | Origin: ${t.originParentLabel}${t.kept ? ' [kept]' : ''}`
-      )
-      .join('\n')
+    const active = takeovers.filter((t) => !t.isStale)
+    const stale = takeovers.filter((t) => t.isStale)
+    const lines: string[] = []
+    if (active.length > 0) {
+      lines.push(`Active takeovers (${active.length}):`)
+      for (const t of active) {
+        lines.push(
+          `- ${t.displayName} (${t.branch || 'detached'}) | Project: ${t.projectName} | Bot: ${t.botName} | Origin: ${t.originParentLabel}${t.isMainWorktree ? ' [main]' : ''}${t.kept ? ' [kept]' : ''}`
+        )
+      }
+    } else {
+      lines.push('Active takeovers (0): none.')
+    }
+    if (stale.length > 0) {
+      lines.push(`Historical / dormant Bot worktrees (${stale.length}):`)
+      for (const t of stale) {
+        lines.push(
+          `- ${t.displayName} (${t.branch || 'detached'}) | Project: ${t.projectName} | Bot: ${t.botName} | Status: ${t.staleReason ?? 'inactive'} | Origin: ${t.originParentLabel}`
+        )
+      }
+    }
+    return lines.join('\n')
   })
 
   orca.commands.register('work-modes.sync-skill', async () => {

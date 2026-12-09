@@ -90,7 +90,9 @@ export function buildWorkCommand(input: LaunchPayload): string {
     }
   }
 
-  if (input.mode === 'take' && input.takeoverTarget === 'existing') {
+  if (input.mode === 'take' && input.takeoverTarget === 'master') {
+    parts.push('--master')
+  } else if (input.mode === 'take' && input.takeoverTarget === 'existing') {
     parts.push('--existing')
     const existingToken = (input.existingWorktreeLabel ?? input.existingWorktreeId ?? '').trim()
     if (existingToken) {
@@ -149,7 +151,13 @@ export function buildHandoffBody(input: HandoffContext): string {
   }
 
   if (input.mode === 'take') {
-    if (input.takeoverTarget === 'existing' && input.existingWorkspace) {
+    if (input.takeoverTarget === 'master') {
+      const masterSelector = input.masterWorkspace
+        ? (input.masterWorkspace.selector ?? `id:${input.masterWorkspace.id}`)
+        : 'main checkout'
+      lines.push(`- Takeover target: project main worktree (${masterSelector})`)
+      lines.push('- Origin parent: none (--no-parent)')
+    } else if (input.takeoverTarget === 'existing' && input.existingWorkspace) {
       lines.push(
         `- Takeover target: existing worktree ${input.existingWorkspace.selector ?? `id:${input.existingWorkspace.id}`} (${input.existingWorkspace.name})`
       )
@@ -175,8 +183,11 @@ export function buildHandoffBody(input: HandoffContext): string {
     lines.push('1. Execute directly in the Bot workspace (do not clone code repos here).')
     lines.push('2. Deliver a concise summary and artifact paths to the user.')
   } else if (input.mode === 'op') {
+    const masterSelector = input.masterWorkspace
+      ? (input.masterWorkspace.selector ?? `id:${input.masterWorkspace.id}`)
+      : 'id:<repoId>::<masterPath>'
     lines.push(
-      `1. Keep all worktrees under the Project sidebar tree (parent explicitly to master, NEVER \`worker-start --worktree new-child\` directly from a Bot session).`
+      `1. Keep all worktrees under the Project sidebar tree (parent explicitly to master \`${masterSelector}\`, NEVER \`worker-start --worktree new-child\` directly from a Bot session).`
     )
     if (input.multiLine) {
       lines.push(
@@ -185,12 +196,22 @@ export function buildHandoffBody(input: HandoffContext): string {
     } else {
       lines.push(`2. Create/reuse \`task/${slug}\` parented to the project master and execute the task.`)
     }
-    lines.push('3. Track status in a Bot Item and summarize results with verification evidence.')
+    lines.push(
+      `3. Immediately after creating \`task/${slug}\` (or any candidate worktree), run \`orca worktree ps --json\` and verify \`parent.selector\` equals \`${masterSelector}\` (NEVER a Bot \`folder:<uuid>\`). If any worktree was parented under a Bot, immediately reparent it via \`orca worktree set --worktree <selector> --parent-worktree "${masterSelector}"\`.`
+    )
+    lines.push('4. Track status in a Bot Item and summarize results with verification evidence.')
   } else {
     lines.push(
       '1. Record `originParentWorktreeId`, `repoId`, `baseSha`, and `taskWorktreeId` in a Bot Item before reparenting.'
     )
-    if (input.takeoverTarget === 'existing') {
+    if (input.takeoverTarget === 'master') {
+      const masterSelector = input.masterWorkspace
+        ? (input.masterWorkspace.selector ?? `id:${input.masterWorkspace.id}`)
+        : '<masterSelector>'
+      lines.push(
+        `2. Verify clean main working tree (\`git status --porcelain\` empty), then run \`orca worktree set --worktree ${masterSelector} --parent-worktree current\`.`
+      )
+    } else if (input.takeoverTarget === 'existing') {
       lines.push('2. Reparent the selected existing worktree under `current` (this Bot).')
     } else {
       lines.push(`2. Create \`task/${slug}\` with \`--parent-worktree current\` (leave project master untouched).`)

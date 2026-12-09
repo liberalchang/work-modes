@@ -86,7 +86,12 @@ function makeBootstrap(overrides?: Partial<BootstrapState>): BootstrapState {
         childWorktreeIds: [],
         kept: false,
         source: 'tracked',
-        recordedAt: 1700000000000
+        recordedAt: 1700000000000,
+        isMainWorktree: false,
+        isStale: false,
+        staleReason: null,
+        hasHostSidebarActivity: true,
+        linkedPrState: 'OPEN'
       }
     ],
     skillSourceHash: 'hash-src',
@@ -399,6 +404,209 @@ describe('WorkModesPanel', () => {
     await panel.press({ role: 'button', text: '稍后' })
     assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }), null)
 
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('toggles installed agent chips in --multi and supports master takeover option', async () => {
+    const launched: LaunchPayload[] = []
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () =>
+          makeBootstrap({
+            agents: [
+              { id: 'claude', name: 'Claude', isDefault: false },
+              { id: 'codex', name: 'Codex', isDefault: true },
+              { id: 'antigravity', name: 'Antigravity', isDefault: false }
+            ]
+          }),
+        'work.launch': (input): LaunchResult => {
+          launched.push(input)
+          return {
+            ok: true,
+            command: '/work take demo-app "Migrate monorepo" --multi --agents claude,antigravity --master',
+            dispatchTarget: input.dispatchTarget ?? 'bot',
+            targetBot: input.botName,
+            message: '已按 take --multi 模式派发给 chief。'
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: '工作模式' }, 'take')
+    await panel.toggle({ label: '启用多线开发 (--multi)' })
+
+    // Click 'antigravity' chip to add it, then click 'codex' chip to toggle it off
+    await panel.press({ role: 'button', text: 'antigravity' })
+    await panel.press({ role: 'button', text: 'codex' })
+
+    // Choose 'master' takeover target and verify warning callout + --master preview
+    await panel.select({ label: '移交目标' }, 'master')
+    assert.ok(panel.find({ type: 'Callout', label: '整棵项目主工作区移交说明' }))
+
+    await panel.type({ label: '任务需求' }, 'Migrate monorepo', { replace: true })
+    const codeBlock = panel.find({ type: 'Code' })
+    assert.equal(
+      codeBlock?.text,
+      '/work take demo-app "Migrate monorepo" --multi --agents claude,antigravity --master'
+    )
+
+    await panel.press({ role: 'button', text: '启动工作模式' })
+    assert.equal(launched.length, 1)
+    assert.equal(launched[0].takeoverTarget, 'master')
+    assert.equal(launched[0].existingWorktreeId, null)
+    assert.equal(launched[0].existingWorktreeLabel, null)
+    assert.deepEqual(launched[0].agents, ['claude', 'antigravity'])
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('separates active vs collapsible stale takeovers, counts active only in header badge, and supports batch return', async () => {
+    const batchCalls: string[][] = []
+    let bootstrapState = makeBootstrap({
+      takeovers: [
+        {
+          worktreeId: 'repo-1::/work/demo-app',
+          selector: 'id:repo-1::/work/demo-app',
+          displayName: 'main',
+          branch: 'main',
+          path: '/work/demo-app',
+          repoId: 'repo-1',
+          projectName: 'demo-app',
+          botName: 'chief',
+          botWorktreeId: 'folder:bot-1',
+          originParentWorktreeId: null,
+          originParentLabel: 'Project top-level (--no-parent)',
+          childWorktreeIds: [],
+          kept: false,
+          source: 'tracked',
+          recordedAt: 1700000000000,
+          isMainWorktree: true,
+          isStale: false,
+          staleReason: null,
+          hasHostSidebarActivity: true,
+          linkedPrState: null
+        },
+        {
+          worktreeId: 'repo-1::/work/demo-app-old-pr',
+          selector: 'id:repo-1::/work/demo-app-old-pr',
+          displayName: 'old-pr-branch',
+          branch: 'feat/old-pr',
+          path: '/work/demo-app-old-pr',
+          repoId: 'repo-1',
+          projectName: 'demo-app',
+          botName: 'chief',
+          botWorktreeId: 'folder:bot-1',
+          originParentWorktreeId: 'repo-1::/work/demo-app',
+          originParentLabel: 'demo-app / main',
+          childWorktreeIds: [],
+          kept: false,
+          source: 'discovered',
+          recordedAt: null,
+          isMainWorktree: false,
+          isStale: true,
+          staleReason: 'PR #12 已合并',
+          hasHostSidebarActivity: false,
+          linkedPrState: 'MERGED'
+        },
+        {
+          worktreeId: 'repo-1::/work/demo-app-dormant',
+          selector: 'id:repo-1::/work/demo-app-dormant',
+          displayName: 'dormant-branch',
+          branch: 'feat/dormant',
+          path: '/work/demo-app-dormant',
+          repoId: 'repo-1',
+          projectName: 'demo-app',
+          botName: 'chief',
+          botWorktreeId: 'folder:bot-1',
+          originParentWorktreeId: 'repo-1::/work/demo-app',
+          originParentLabel: 'demo-app / main',
+          childWorktreeIds: [],
+          kept: false,
+          source: 'discovered',
+          recordedAt: null,
+          isMainWorktree: false,
+          isStale: true,
+          staleReason: '侧栏已休眠 / 非活跃',
+          hasHostSidebarActivity: false,
+          linkedPrState: null
+        }
+      ]
+    })
+
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => bootstrapState,
+        'work.takeover.returnBatch': ({ worktreeIds }) => {
+          batchCalls.push(worktreeIds)
+          bootstrapState = makeBootstrap({
+            takeovers: bootstrapState.takeovers.filter((t) => !worktreeIds.includes(t.worktreeId))
+          })
+          return {
+            ok: true,
+            returned: worktreeIds.length,
+            failed: 0,
+            message: `已批量归还 ${worktreeIds.length} 个工作区到原项目。`
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+
+    // Header badge counts ONLY active takeovers (1), not total (3)
+    assert.ok(panel.find({ type: 'Badge', text: '1 移交中' }))
+
+    await panel.select({ label: 'Work Modes 视图' }, 'takeovers')
+    assert.ok(panel.find({ type: 'Card', label: 'main' }))
+    assert.ok(panel.find({ type: 'Badge', text: '主工作区' }))
+    assert.ok(panel.find({ type: 'Collapsible', label: '历史 / 休眠工作树 (2 个)' }))
+    // Closed by default
+    assert.equal(panel.find({ role: 'button', text: '一键全部归还到项目' }), null)
+
+    // Expand collapsible and trigger batch return on stale takeovers
+    await panel.toggle({ type: 'Collapsible', label: '历史 / 休眠工作树 (2 个)' })
+    assert.ok(panel.find({ text: /PR #12 已合并/ }))
+    await panel.press({ role: 'button', text: '一键全部归还到项目' })
+    assert.deepEqual(batchCalls, [
+      ['repo-1::/work/demo-app-old-pr', 'repo-1::/work/demo-app-dormant']
+    ])
+    assert.equal(panel.find({ type: 'Collapsible' }), null)
+
+    // Stale-only state shows informational callout and 0 移交 header badge
+    await panel.post('work.stateChanged', {
+      takeovers: [
+        {
+          worktreeId: 'repo-1::/work/demo-app-dormant',
+          selector: 'id:repo-1::/work/demo-app-dormant',
+          displayName: 'dormant-branch',
+          branch: 'feat/dormant',
+          path: '/work/demo-app-dormant',
+          repoId: 'repo-1',
+          projectName: 'demo-app',
+          botName: 'chief',
+          botWorktreeId: 'folder:bot-1',
+          originParentWorktreeId: 'repo-1::/work/demo-app',
+          originParentLabel: 'demo-app / main',
+          childWorktreeIds: [],
+          kept: false,
+          source: 'discovered',
+          recordedAt: null,
+          isMainWorktree: false,
+          isStale: true,
+          staleReason: '侧栏已休眠 / 非活跃',
+          hasHostSidebarActivity: false,
+          linkedPrState: null
+        }
+      ],
+      skillTargets: [],
+      activeWorkspaceId: 'ws-main'
+    })
+    assert.ok(panel.find({ type: 'Badge', text: '0 移交' }))
+    assert.ok(panel.find({ type: 'Callout', label: '当前无活跃移交工作区' }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])

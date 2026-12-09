@@ -114,6 +114,9 @@ function makeSampleWorktreePsJson(options?: {
           parentWorktreeId: taskParent,
           childWorktreeIds: ['repo-1::/work/demo-ml-claude-1'],
           displayName: 'rate-limit',
+          hasHostSidebarActivity: true,
+          status: 'active',
+          sidebarStatus: 'active',
           parent: taskParent ? { selector: taskParent } : null,
           address: { worktree: 'id:repo-1::/work/demo-task-1' }
         },
@@ -128,6 +131,9 @@ function makeSampleWorktreePsJson(options?: {
           parentWorktreeId: childParent,
           childWorktreeIds: [],
           displayName: 'rate-limit · claude-1',
+          hasHostSidebarActivity: true,
+          status: 'active',
+          sidebarStatus: 'active',
           parent: childParent ? { selector: childParent } : null,
           address: { worktree: 'id:repo-1::/work/demo-ml-claude-1' }
         }
@@ -811,6 +817,407 @@ describe('worker handlers, commands, events, and skill sync', () => {
       setCalls.some((call) => call.some((arg) => arg.includes('cache'))),
       false
     )
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('work.takeover.return cascades ml/<slug>/* child when Orca puts folder:<uuid> only in parent.selector (parentWorktreeId: null)', async () => {
+    const fakeHome = makeTempDir('wm-parent-selector-home-')
+    const setCalls: string[][] = []
+
+    const realOrcaShapedPs = JSON.stringify({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: 'folder-workspace',
+            worktreeId: 'folder:bot-1',
+            repoId: 'folder-workspace:bots',
+            repo: 'Bots',
+            path: '/home/user/.orca/bots/chief-home',
+            branch: '',
+            isMainWorktree: false,
+            bot: 'chief',
+            botHome: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'chief',
+            address: { worktree: 'folder:bot-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo',
+            branch: 'refs/heads/main',
+            isMainWorktree: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'main',
+            address: { worktree: 'id:repo-1::/work/demo' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-task-auth',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-task-auth',
+            branch: 'refs/heads/task/auth',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'auth',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-task-auth' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-ml-auth-claude-1',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-ml-auth-claude-1',
+            branch: 'refs/heads/ml/auth/claude-1',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'auth · claude-1',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-ml-auth-claude-1' }
+          }
+        ]
+      }
+    })
+
+    const cliRunner: CliRunner = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: realOrcaShapedPs, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'set') {
+        setCalls.push([...args])
+        return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: false })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, { cliRunner, skillSync })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+
+    const worker = await mountWorker(testMain, { host })
+
+    // No stored takeover records exist; task/auth is purely discovered via parent.selector = 'folder:bot-1'
+    const res = await worker.request('work.takeover.return', {
+      worktreeId: 'repo-1::/work/demo-task-auth'
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.returnedChildren, 1)
+    assert.equal(setCalls.length, 2)
+    assert.ok(setCalls[0].includes('id:repo-1::/work/demo-task-auth'))
+    assert.ok(setCalls[0].includes('id:repo-1::/work/demo'))
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo-ml-auth-claude-1'))
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo-task-auth'))
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('classifies active vs stale takeovers, counts active only in statusBar, pre-records master takeover, and supports returnBatch (mains first, zero deletions)', async () => {
+    const fakeHome = makeTempDir('wm-stale-batch-home-')
+    const cliCalls: string[][] = []
+
+    const mixedWorktreePs = JSON.stringify({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: 'folder-workspace',
+            worktreeId: 'folder:bot-1',
+            repoId: 'folder-workspace:bots',
+            repo: 'Bots',
+            path: '/home/user/.orca/bots/chief-home',
+            branch: '',
+            isMainWorktree: false,
+            bot: 'chief',
+            botHome: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'chief',
+            address: { worktree: 'folder:bot-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo',
+            branch: 'refs/heads/main',
+            isMainWorktree: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'main',
+            hasHostSidebarActivity: false,
+            status: 'inactive',
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-active',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-active',
+            branch: 'refs/heads/task/active-work',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'active-work',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            linkedPR: { number: 20, state: 'OPEN' },
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-active' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-merged',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-merged',
+            branch: 'refs/heads/feat/merged-pr',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'merged-pr',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            linkedPR: { number: 12, state: 'MERGED' },
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-merged' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-closed',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-closed',
+            branch: 'refs/heads/feat/closed-pr',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'closed-pr',
+            hasHostSidebarActivity: false,
+            status: 'inactive',
+            linkedPR: { number: 9, state: 'CLOSED' },
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-closed' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-dormant',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-dormant',
+            branch: 'refs/heads/feat/dormant',
+            isMainWorktree: false,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'dormant',
+            hasHostSidebarActivity: false,
+            status: 'inactive',
+            parent: { selector: 'folder:bot-1' },
+            address: { worktree: 'id:repo-1::/work/demo-dormant' }
+          }
+        ]
+      }
+    })
+
+    // 1. Direct unit test of discoverTakeoversFromWorktrees classification
+    const parsed = parseWorktreePs(mixedWorktreePs)
+    const discovered = discoverTakeoversFromWorktrees(parsed, {})
+    assert.equal(discovered.length, 5)
+    const byId = new Map(discovered.map((t) => [t.worktreeId, t]))
+
+    // Main worktree is ALWAYS active (even when inactive/no sidebar activity)
+    assert.equal(byId.get('repo-1::/work/demo')?.isMainWorktree, true)
+    assert.equal(byId.get('repo-1::/work/demo')?.isStale, false)
+    assert.equal(byId.get('repo-1::/work/demo')?.staleReason, null)
+
+    // Active task with OPEN PR -> active
+    assert.equal(byId.get('repo-1::/work/demo-active')?.isStale, false)
+
+    // Merged PR -> stale with PR number reason
+    assert.equal(byId.get('repo-1::/work/demo-merged')?.isStale, true)
+    assert.equal(byId.get('repo-1::/work/demo-merged')?.staleReason, 'PR #12 已合并')
+
+    // Closed PR -> stale with PR number reason
+    assert.equal(byId.get('repo-1::/work/demo-closed')?.isStale, true)
+    assert.equal(byId.get('repo-1::/work/demo-closed')?.staleReason, 'PR #9 已关闭')
+
+    // Inactive without sidebar activity -> stale dormant reason
+    assert.equal(byId.get('repo-1::/work/demo-dormant')?.isStale, true)
+    assert.equal(byId.get('repo-1::/work/demo-dormant')?.staleReason, '侧栏已休眠 / 非活跃')
+
+    // 2. Worker integration: status bar counts active only (2), master launch pre-records storage, returnBatch returns mains first with zero deletions
+    const cliRunner: CliRunner = async (args) => {
+      cliCalls.push([...args])
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: mixedWorktreePs, stderr: '', exitCode: 0 }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'project.list': {
+          projects: [
+            { id: 'repo-1', name: 'demo', kind: 'git', hostId: 'local', path: '/work/demo' }
+          ],
+          truncated: false
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-main',
+              kind: 'worktree',
+              name: 'main',
+              project: 'demo',
+              projectId: 'repo-1',
+              path: '/work/demo',
+              branch: 'main',
+              hostId: 'local'
+            }
+          ],
+          truncated: false
+        },
+        'workspace.readContext': {
+          workspaceId: 'ws-main',
+          branch: 'main',
+          displayName: 'main',
+          terminals: []
+        },
+        'notifications.show': { delivered: true },
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: false })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, { cliRunner, skillSync })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+
+    const worker = await mountWorker(testMain, { host })
+
+    await worker.request('work.bootstrap', {})
+    const statusCalls = host.callsOf('statusBar.update') as Array<{
+      text: string
+      tone: string
+      tooltip: string
+    }>
+    const latestStatus = statusCalls[statusCalls.length - 1]
+    assert.equal(latestStatus.text, 'Work Modes · 2 移交中')
+    assert.equal(latestStatus.tone, 'warning')
+    assert.match(latestStatus.tooltip, /2 active takeover/)
+    assert.match(latestStatus.tooltip, /3 historical\/dormant/)
+
+    // list-takeovers distinguishes active vs historical/dormant
+    const listOut = String(await worker.command('work-modes.list-takeovers'))
+    assert.match(listOut, /Active takeovers \(2\)/)
+    assert.match(listOut, /Historical \/ dormant Bot worktrees \(3\)/)
+    assert.match(listOut, /PR #12 已合并/)
+
+    // work.launch with takeoverTarget: 'master' pre-records storage with originParentWorktreeId: null and isMainWorktree: true
+    const masterLaunch = await worker.request('work.launch', {
+      mode: 'take',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Take over main repo',
+      takeoverTarget: 'master',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(masterLaunch.ok, true)
+    assert.match(masterLaunch.command, /--master/)
+    const storedTakeovers = host.data().storage.takeovers as Record<
+      string,
+      { originParentWorktreeId: string | null; originParentLabel: string; isMainWorktree: boolean; botName: string; kept: boolean }
+    >
+    assert.ok(storedTakeovers['ws-main'])
+    assert.equal(storedTakeovers['ws-main'].originParentWorktreeId, null)
+    assert.equal(storedTakeovers['ws-main'].originParentLabel, 'Project top-level (--no-parent)')
+    assert.equal(storedTakeovers['ws-main'].isMainWorktree, true)
+    assert.equal(storedTakeovers['ws-main'].botName, 'chief')
+    assert.equal(storedTakeovers['ws-main'].kept, false)
+
+    // work.takeover.returnBatch returns main worktree FIRST (--no-parent), then children under main, with zero deletions
+    cliCalls.length = 0
+    const batchRes = await worker.request('work.takeover.returnBatch', {
+      worktreeIds: [
+        'repo-1::/work/demo-merged',
+        'repo-1::/work/demo-dormant',
+        'repo-1::/work/demo'
+      ]
+    })
+    assert.equal(batchRes.ok, true)
+    assert.equal(batchRes.returned, 3)
+    assert.equal(batchRes.failed, 0)
+
+    const setCalls = cliCalls.filter((c) => c[0] === 'worktree' && c[1] === 'set')
+    const rmCalls = cliCalls.filter((c) => c[0] === 'worktree' && c[1] === 'rm')
+    assert.equal(rmCalls.length, 0)
+    assert.equal(setCalls.length, 3)
+    // First call MUST be the main worktree with --no-parent
+    assert.ok(setCalls[0].includes('id:repo-1::/work/demo'))
+    assert.ok(setCalls[0].includes('--no-parent'))
+    // Subsequent calls return child worktrees under the main worktree
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo-merged'))
+    assert.ok(setCalls[1].includes('id:repo-1::/work/demo'))
+    assert.ok(setCalls[2].includes('id:repo-1::/work/demo-dormant'))
+    assert.ok(setCalls[2].includes('id:repo-1::/work/demo'))
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

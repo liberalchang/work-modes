@@ -35,6 +35,15 @@ orca worktree create \
   --parent-worktree "id:<repoId>::<masterPath>" \
   --json
 
+# Post-create lineage check for Operator (`op`) mode:
+# Run `orca worktree ps --json` immediately after creating `task/<slug>` (or any candidate worktree)
+# and confirm `parent.selector` equals `id:<repoId>::<masterPath>` (NEVER a Bot `folder:<uuid>`).
+# If any worktree accidentally got parented under a Bot, immediately reparent it back to the Project master:
+orca worktree set \
+  --worktree <selector> \
+  --parent-worktree "id:<repoId>::<masterPath>" \
+  --json
+
 # Create a Takeover-mode worktree parented under the current Bot
 orca worktree create \
   --repo id:<repoId> \
@@ -133,7 +142,7 @@ Multiline task briefs, quotes, backticks, and `$` signs frequently break when pa
 
 | Scenario | Correct Flag | Pitfall to Avoid |
 | --- | --- | --- |
-| Operator (`op`) task worktree created by a Bot | `--parent-worktree "id:<repoId>::<masterPath>"` | Do NOT pass `--parent-worktree current` or `worker-start --worktree new-child` — both parent under the Bot! |
+| Operator (`op`) task worktree created by a Bot | `--parent-worktree "id:<repoId>::<masterPath>"` + post-create `orca worktree ps --json` check | Do NOT pass `--parent-worktree current` or `worker-start --worktree new-child` — both parent under the Bot! Immediately verify `parent.selector === "id:<repoId>::<masterPath>"` (never `folder:<uuid>`), and if mis-parented under a Bot, run `orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>"`. |
 | Takeover (`take`) task worktree created by a Bot | `--parent-worktree current` (or `folder:<botFolderId>`) | Always record `originParentWorktreeId` before reparenting so `/work return` restores exact lineage. |
 | Multi-line candidate worktree (`ml/<slug>/*`) | `--parent-worktree "id:<repoId>::<taskPath>"` | Never parent candidates directly under the Bot if `task/<slug>` exists; parenting under `task/<slug>` keeps cascade return clean. |
 | Returning `--master` or previously unparented worktree | `--no-parent` | Passing an empty `--parent-worktree ""` fails validation; use `--no-parent`. |

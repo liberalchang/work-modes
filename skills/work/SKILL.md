@@ -97,6 +97,10 @@ When you are running inside a **Bot home workspace** (or receiving a `[Work Mode
   ```
   orca worktree create --repo id:<repoId> --name <slug> --branch task/<slug> --base-branch <baseSha> --parent-worktree "id:<repoId>::<masterPath>" --json
   ```
+- **Post-Create Lineage Verification Guardrail**: immediately after creating `task/<slug>` (or any candidate worktree) in `op` mode, run `orca worktree ps --json` and verify `parent.selector` equals the Project master (`id:<repoId>::<masterPath>`), NEVER a Bot `folder:<uuid>`. If any worktree accidentally got parented under a Bot, immediately reparent it to the Project master:
+  ```
+  orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>" --json
+  ```
 - **CRITICAL PITFALL**: NEVER call `orca orchestration worker-start --worktree new-child` directly from a Bot session for Operator mode. Orca parents `new-child` under the caller (the Bot!), silently turning Operator mode into Takeover mode. Always create/target the project-parented worktree explicitly first, then dispatch workers with `--worktree <taskWorktreeSelector>` (omitting `--repo`).
 - **Expected Trade-off**: In `op` mode, the Bot chat's right-hand file panel shows the Bot's own folder, NOT the project's source files. Inform the user to open the project worktree when inspecting code files directly.
 

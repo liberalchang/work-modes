@@ -138,7 +138,34 @@ const ACTIVE_TAKEOVERS_BOOTSTRAP: BootstrapState = {
       childWorktreeIds: ['repo-1::/work/ml-claude-1'],
       kept: false,
       source: 'tracked',
-      recordedAt: 1700000000000
+      recordedAt: 1700000000000,
+      isMainWorktree: false,
+      isStale: false,
+      staleReason: null,
+      hasHostSidebarActivity: true,
+      linkedPrState: 'OPEN'
+    },
+    {
+      worktreeId: 'repo-1::/work/demo-app-pr12-merged',
+      selector: 'id:repo-1::/work/demo-app-pr12-merged',
+      displayName: 'feat-old-pr12',
+      branch: 'feat/old-pr12',
+      path: '/work/demo-app-pr12-merged',
+      repoId: 'repo-1',
+      projectName: 'demo-app',
+      botName: 'chief',
+      botWorktreeId: 'folder:bot-1',
+      originParentWorktreeId: 'repo-1::/work/demo-app',
+      originParentLabel: 'demo-app / main',
+      childWorktreeIds: [],
+      kept: false,
+      source: 'discovered',
+      recordedAt: null,
+      isMainWorktree: false,
+      isStale: true,
+      staleReason: 'PR #12 已合并',
+      hasHostSidebarActivity: false,
+      linkedPrState: 'MERGED'
     }
   ]
 }
