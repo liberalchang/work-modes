@@ -326,4 +326,81 @@ describe('WorkModesPanel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('renders first-run init banner for missing/outdated global skills, syncs and hides it, supports dismiss and work.selectTab', async () => {
+    const syncCalls: Array<{ targets?: string[] }> = []
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => makeBootstrap(),
+        'work.skill.sync': (input) => {
+          syncCalls.push(input)
+          const installed = makeBootstrap().skillTargets.map((t) => ({
+            ...t,
+            status: 'installed' as const,
+            targetHash: 'hash-src',
+            fileCount: 3
+          }))
+          return { synced: installed, targets: installed }
+        }
+      }
+    })
+
+    // 1. Missing global skill -> shows first-run init banner
+    panel = await mount(panelModule, { host })
+    assert.ok(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work 技能' }))
+
+    // 2. Clicking 一键初始化（同步全局 /work） invokes work.skill.sync {} and hides banner
+    await panel.press({ role: 'button', text: '一键初始化（同步全局 /work）' })
+    assert.deepEqual(syncCalls, [{}])
+    assert.equal(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work 技能' }), null)
+    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }), null)
+
+    // 3. work.selectTab panel event switches active tab to 'skill'
+    await panel.post('work.selectTab', { tab: 'skill' })
+    assert.ok(panel.find({ type: 'Card', label: '内置通用 /work 技能同步' }))
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+
+    await panel.unmount()
+    panel = undefined
+
+    // 4. Outdated-only global skill -> shows update banner, clicking 稍后 dismisses it
+    const outdatedHost = mockHost({
+      requests: {
+        'work.bootstrap': () =>
+          makeBootstrap({
+            skillTargets: [
+              {
+                id: 'agents',
+                label: '~/.agents/skills/work',
+                dest: '/tmp/agents/work',
+                status: 'installed',
+                sourceHash: 'hash-src',
+                targetHash: 'hash-src',
+                fileCount: 3
+              },
+              {
+                id: 'claude',
+                label: '~/.claude/skills/work',
+                dest: '/tmp/claude/work',
+                status: 'outdated',
+                sourceHash: 'hash-src',
+                targetHash: 'old-hash',
+                fileCount: 2
+              }
+            ]
+          })
+      }
+    })
+    panel = await mount(panelModule, { host: outdatedHost })
+    assert.ok(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }))
+    await panel.press({ role: 'button', text: '稍后' })
+    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }), null)
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

@@ -38,9 +38,14 @@ declare module 'orca' {
       input: { targets?: string[] }
       output: { synced: SkillSyncTargetStatus[]; targets?: SkillSyncTargetStatus[] }
     }
+    'work.ui.selectTab': {
+      input: { tab: 'launcher' | 'takeovers' | 'skill' }
+      output: { ok: true; tab: string }
+    }
   }
 
   interface PluginPanelEvents {
     'work.stateChanged': StateChangedPayload
+    'work.selectTab': { tab: 'launcher' | 'takeovers' | 'skill' }
   }
 }

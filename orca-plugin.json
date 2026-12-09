@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "work-modes",
   "name": "Work Modes",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified 4-mode Orca workflow launcher (Quick, Operator, Takeover + Multi-line), takeover return manager, and bundled /work universal skill.",
   "license": "MIT",
   "author": {
@@ -12,6 +12,23 @@
   },
   "repository": "https://github.com/liberalchang/work-modes",
   "homepage": "https://github.com/liberalchang/work-modes",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Work Modes Orca plugin cover showing the 4-mode workflow launcher and bundled /work skill"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/01-launcher-and-init.png",
+      "alt": "Work Modes launcher panel with first-run /work skill initialization banner and command preview",
+      "caption": "启动页签：首次使用一键初始化 /work 技能、模式选择与命令预览"
+    },
+    {
+      "path": "assets/screenshots/02-takeovers-and-skill.png",
+      "alt": "Work Modes takeovers and skill sync panels",
+      "caption": "移交与技能页签：管理并归还 Bot 移交工作区、分层同步 /work 技能"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.259"
   },

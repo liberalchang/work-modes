@@ -176,6 +176,16 @@ export default defineCheck({
       'work.bootstrap': ACTIVE_TAKEOVERS_BOOTSTRAP
     }
   },
+  skillSync: {
+    persisted: {
+      plugin: {
+        activeTab: 'skill'
+      }
+    },
+    requests: {
+      'work.bootstrap': POPULATED_BOOTSTRAP
+    }
+  },
   errorState: {
     requests: {
       'work.bootstrap': () => {

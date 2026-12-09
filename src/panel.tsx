@@ -46,6 +46,7 @@ import type {
 } from './types'
 
 const activeTab = atom<string>('activeTab', 'launcher', { persist: 'plugin' })
+const dismissedInitBannerAtom = atom<boolean>('dismissedInitBanner', false)
 const loading = atom<boolean>(true)
 const busyAction = atom<string | null>(null)
 const loadError = atom<string | null>(null)
@@ -83,6 +84,38 @@ const feedbackAtom = atom<{ tone: Tone; text: string } | null>(null)
 const selectedProjectAtom = derived<ProjectSummary | null>(() => {
   const id = read(selectedProjectIdAtom)
   return read(projectsAtom).find((p) => p.id === id) ?? null
+})
+
+function resolveConfiguredGlobalTargets(raw: string): Set<string> {
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const effective = tokens.length > 0 ? tokens : ['agents', 'claude']
+  const expanded = new Set<string>()
+  for (const token of effective) {
+    if (token === 'all-global') {
+      expanded.add('agents')
+      expanded.add('claude')
+    } else {
+      expanded.add(token)
+    }
+  }
+  return expanded
+}
+
+function computeAllSyncTargets(targets: readonly SkillSyncTargetStatus[]): string[] {
+  const customDestTargets = targets
+    .filter((t) => t.id.startsWith('dest:'))
+    .map((t) => t.id)
+  return ['all-global', 'all-bots', ...customDestTargets]
+}
+
+const pendingGlobalSkillsAtom = derived<SkillSyncTargetStatus[]>(() => {
+  const configured = resolveConfiguredGlobalTargets(read(settingsAtom).skillSyncTargets)
+  return read(skillTargetsAtom).filter(
+    (target) => configured.has(target.id) && target.status !== 'installed'
+  )
 })
 
 const existingWorktreesForProjectAtom = derived<WorkspaceSummary[]>(() => {
@@ -314,6 +347,9 @@ export function setup(ctx: PanelContext): void {
         set(skillTargetsAtom, payload.skillTargets)
       }
       set(activeWorkspaceIdAtom, payload.activeWorkspaceId)
+    }),
+    plugin.on('work.selectTab', ({ tab }) => {
+      set(activeTab, tab)
     })
   )
   void refreshBootstrap()
@@ -605,11 +641,7 @@ function TakeoversTab() {
 function SkillTab() {
   const targets = read(skillTargetsAtom)
   const busy = read(busyAction)
-
-  const customDestTargets = targets
-    .filter((t) => t.id.startsWith('dest:'))
-    .map((t) => t.id)
-  const allSyncTargets = ['all-global', 'all-bots', ...customDestTargets]
+  const allSyncTargets = computeAllSyncTargets(targets)
 
   return (
     <Stack gap="sm">
@@ -686,6 +718,12 @@ export default function WorkModesPanel() {
   const feedback = read(feedbackAtom)
   const warnings = read(warningsList)
   const tab = read(activeTab)
+  const busy = read(busyAction)
+  const dismissedInitBanner = read(dismissedInitBannerAtom)
+  const pendingGlobalSkills = read(pendingGlobalSkillsAtom)
+  const allGlobalAndBotsTargets = computeAllSyncTargets(read(skillTargetsAtom))
+  const showInitBanner = !isLoading && !dismissedInitBanner && pendingGlobalSkills.length > 0
+  const hasMissing = pendingGlobalSkills.some((t) => t.status === 'missing')
 
   return (
     <Stack gap="md">
@@ -721,6 +759,51 @@ export default function WorkModesPanel() {
       {warnings.length > 0 ? (
         <Callout tone="warning" title="部分上下文不可用" icon="warning">
           <Text size="xs">{warnings[0]}</Text>
+        </Callout>
+      ) : null}
+
+      {showInitBanner ? (
+        <Callout
+          tone={hasMissing ? 'accent' : 'warning'}
+          icon={hasMissing ? 'rocket' : 'download'}
+          title={hasMissing ? '首次使用初始化：同步内置 /work 技能' : '检测到内置 /work 技能有更新'}
+        >
+          <Stack gap="xs">
+            <Text size="xs">
+              同步内置 /work 技能到全局 Agent 技能目录（如 ~/.agents/skills/work、~/.claude/skills/work），即可在任意项目或 Bot 会话中直接触发 /work。
+            </Text>
+            <Row gap="xs" wrap>
+              <Button
+                size="sm"
+                tone="accent"
+                icon="download"
+                disabled={busy !== null}
+                onPress={() => handleSyncSkills('sync-init')}
+              >
+                {busy === 'sync-init'
+                  ? '同步中...'
+                  : hasMissing
+                    ? '一键初始化（同步全局 /work）'
+                    : '一键更新全局 /work'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onPress={() => handleSyncSkills('sync-init-all', allGlobalAndBotsTargets)}
+              >
+                {busy === 'sync-init-all' ? '同步中...' : '全部同步（含 Bot）'}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy !== null}
+                onPress={() => set(dismissedInitBannerAtom, true)}
+              >
+                稍后
+              </Button>
+            </Row>
+          </Stack>
         </Callout>
       ) : null}
 

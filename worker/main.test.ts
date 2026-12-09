@@ -416,6 +416,14 @@ describe('worker handlers, commands, events, and skill sync', () => {
     assert.match(String(toggleMsg), /sidebar/i)
     assert.deepEqual(host.callsOf('commands.run'), [{ action: 'sidebar.right.toggle' }])
 
+    // 7. work.ui.selectTab RPC posts work.selectTab panel event
+    const postsBeforeSelect = worker.posts.length
+    const selectRes = await worker.request('work.ui.selectTab', { tab: 'skill' })
+    assert.deepEqual(selectRes, { ok: true, tab: 'skill' })
+    assert.equal(worker.posts.length, postsBeforeSelect + 1)
+    assert.equal(worker.posts[worker.posts.length - 1].event, 'work.selectTab')
+    assert.deepEqual(worker.posts[worker.posts.length - 1].payload, { tab: 'skill' })
+
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })

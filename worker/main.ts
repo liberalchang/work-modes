@@ -823,6 +823,11 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     return { synced: result.synced, targets: refreshed.targets }
   })
 
+  orca.panels.handle('work.ui.selectTab', async (input) => {
+    orca.panels.post('work.selectTab', { tab: input.tab })
+    return { ok: true as const, tab: input.tab }
+  })
+
   // Register Commands
   orca.commands.register('work-modes.toggle-sidebar', async () => {
     await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
