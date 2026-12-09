@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createWorker } from './main'
@@ -13,7 +15,12 @@ import {
   resolveOrcaCliCommand,
   type CliRunner
 } from './orca-cli'
-import { createSkillSyncService } from './skill-sync'
+import {
+  BUNDLED_SKILL_NAMES,
+  computeBundleHash,
+  createSkillSyncService,
+  resolveDefaultSkillSourceDir
+} from './skill-sync'
 
 const tempDirs: string[] = []
 
@@ -633,13 +640,15 @@ describe('worker handlers, commands, events, and skill sync', () => {
 
     // 3. work-modes.sync-skill command also obeys skillSyncTargets strictly and leaves Bot folders untouched
     const cmdOut = await worker.command('work-modes.sync-skill')
-    assert.match(String(cmdOut), /~\/\.agents\/skills\/work/)
-    assert.match(String(cmdOut), /~\/\.claude\/skills\/work/)
+    assert.match(String(cmdOut), /~\/\.agents\/skills \(work\* 5 技能\)/)
+    assert.match(String(cmdOut), /~\/\.claude\/skills \(work\* 5 技能\)/)
     assert.equal(String(cmdOut).includes('bots/'), false)
-    assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', 'work')), false)
-    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work')), false)
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', skillName)), false)
+      assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', skillName)), false)
+    }
 
-    // 4. Explicit bot:<folder> syncs only that specific Bot folder
+    // 4. Explicit bot:<folder> syncs only that specific Bot folder with all 5 skills
     const singleBotSync = await worker.request('work.skill.sync', {
       targets: ['bot:chief-home']
     })
@@ -647,10 +656,12 @@ describe('worker handlers, commands, events, and skill sync', () => {
       singleBotSync.synced.map((t) => `${t.id}:${t.status}`),
       ['bot:chief-home:installed']
     )
-    assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', 'work', 'SKILL.md')), true)
-    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work')), false)
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(cliBotDir, 'skills', skillName, 'SKILL.md')), true)
+      assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', skillName)), false)
+    }
 
-    // 5. Explicit all-bots syncs all Bot folders (CLI + disk)
+    // 5. Explicit all-bots syncs all Bot folders (CLI + disk) with all 5 skills
     const allBotsSync = await worker.request('work.skill.sync', {
       targets: ['all-bots']
     })
@@ -658,7 +669,9 @@ describe('worker handlers, commands, events, and skill sync', () => {
       allBotsSync.synced.map((t) => `${t.id}:${t.status}`),
       ['bot:chief-home:installed', 'bot:disk-bot:installed']
     )
-    assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', 'work', 'SKILL.md')), true)
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(diskBotDir, 'skills', skillName, 'SKILL.md')), true)
+    }
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
@@ -1221,5 +1234,105 @@ describe('worker handlers, commands, events, and skill sync', () => {
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
+  })
+
+  test('5-skill bundle syncs cleanly, upgrades legacy single-work install, ignores sibling decoys, and uninstalls safely via CLI', () => {
+    const sourceRoot = resolveDefaultSkillSourceDir()
+    const sourceBundle = computeBundleHash(sourceRoot)
+
+    // 1. All 5 bundled skill directories exist in repo with SKILL.md
+    assert.deepEqual([...BUNDLED_SKILL_NAMES], [
+      'work',
+      'work-op',
+      'work-take',
+      'work-multi',
+      'work-return'
+    ])
+    assert.ok(sourceBundle.hash && sourceBundle.hash.length === 64)
+    assert.deepEqual(sourceBundle.missingSkills, [])
+    assert.equal(sourceBundle.presentSkills.length, 5)
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(sourceRoot, skillName, 'SKILL.md')), true)
+    }
+
+    // 2. Prepare temp skills root with an unmanaged sibling decoy + legacy v0.1.2 single `work/` dir
+    const tempRoot = makeTempDir('wm-bundle-root-')
+    const decoyDir = path.join(tempRoot, 'keep-me')
+    const decoyFile = path.join(decoyDir, 'SKILL.md')
+    fs.mkdirSync(decoyDir, { recursive: true })
+    fs.writeFileSync(decoyFile, '# keep-me sibling skill\n', 'utf8')
+
+    const service = createSkillSyncService({
+      homeDir: makeTempDir('wm-bundle-home-'),
+      includeDiskBots: false
+    })
+
+    // With only decoy present, status is 'missing', fileCount is 0, targetHash is null
+    const missingCheck = service.inspectTargets([`dest:${tempRoot}`])
+    assert.equal(missingCheck.targets.length, 1)
+    assert.equal(missingCheck.targets[0].status, 'missing')
+    assert.equal(missingCheck.targets[0].targetHash, null)
+    assert.equal(missingCheck.targets[0].fileCount, 0)
+
+    // Plant legacy single `work/SKILL.md` only -> must inspect as 'outdated' (ignoring decoy)
+    const legacyWorkDir = path.join(tempRoot, 'work')
+    fs.mkdirSync(legacyWorkDir, { recursive: true })
+    fs.writeFileSync(path.join(legacyWorkDir, 'SKILL.md'), '# legacy v0.1.2\n', 'utf8')
+
+    const legacyCheck = service.inspectTargets([`dest:${tempRoot}`])
+    assert.equal(legacyCheck.targets[0].status, 'outdated')
+    assert.equal(legacyCheck.targets[0].fileCount, 1)
+
+    // Sync upgrades legacy install to 'installed' with all 5 subdirs present & decoy untouched
+    const syncResult = service.syncTargets([`dest:${tempRoot}`])
+    assert.equal(syncResult.synced.length, 1)
+    assert.equal(syncResult.synced[0].status, 'installed')
+    assert.equal(syncResult.synced[0].targetHash, sourceBundle.hash)
+    assert.equal(syncResult.synced[0].fileCount, sourceBundle.files.length)
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(tempRoot, skillName, 'SKILL.md')), true)
+    }
+    assert.equal(fs.readFileSync(decoyFile, 'utf8'), '# keep-me sibling skill\n')
+
+    // 3. CLI script check -> sync -> uninstall lifecycle leaves keep-me untouched
+    const scriptPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      'scripts',
+      'install-skill.mjs'
+    )
+
+    const cliCheckInstalled = JSON.parse(
+      execFileSync(process.execPath, [scriptPath, '--dest', tempRoot, '--check', '--json'], {
+        encoding: 'utf8'
+      })
+    ) as { ok: boolean; targets: Array<{ status: string; fileCount: number }> }
+    assert.equal(cliCheckInstalled.ok, true)
+    assert.equal(cliCheckInstalled.targets[0].status, 'installed')
+    assert.equal(cliCheckInstalled.targets[0].fileCount, sourceBundle.files.length)
+
+    const cliUninstall = JSON.parse(
+      execFileSync(process.execPath, [scriptPath, '--dest', tempRoot, '--uninstall', '--json'], {
+        encoding: 'utf8'
+      })
+    ) as { ok: boolean; targets: Array<{ removed: boolean; removedSkills: string[] }> }
+    assert.equal(cliUninstall.ok, true)
+    assert.equal(cliUninstall.targets[0].removed, true)
+    assert.deepEqual(cliUninstall.targets[0].removedSkills, [...BUNDLED_SKILL_NAMES])
+    for (const skillName of BUNDLED_SKILL_NAMES) {
+      assert.equal(fs.existsSync(path.join(tempRoot, skillName)), false)
+    }
+    // Root directory AND decoy sibling MUST still exist untouched
+    assert.equal(fs.existsSync(tempRoot), true)
+    assert.equal(fs.readFileSync(decoyFile, 'utf8'), '# keep-me sibling skill\n')
+
+    const cliCheckMissing = JSON.parse(
+      execFileSync(process.execPath, [scriptPath, '--dest', tempRoot, '--check', '--json'], {
+        encoding: 'utf8'
+      })
+    ) as { ok: boolean; targets: Array<{ status: string; fileCount: number }> }
+    assert.equal(cliCheckMissing.ok, true)
+    assert.equal(cliCheckMissing.targets[0].status, 'missing')
+    assert.equal(cliCheckMissing.targets[0].fileCount, 0)
   })
 })

@@ -21,8 +21,8 @@ const EMPTY_BOOTSTRAP: BootstrapState = {
   skillTargets: [
     {
       id: 'agents',
-      label: '~/.agents/skills/work',
-      dest: '/tmp/agents/work',
+      label: '~/.agents/skills (work* 5 技能)',
+      dest: '/tmp/agents/skills',
       status: 'missing',
       sourceHash: 'abc123',
       targetHash: null,
@@ -99,21 +99,21 @@ const POPULATED_BOOTSTRAP: BootstrapState = {
   skillTargets: [
     {
       id: 'agents',
-      label: '~/.agents/skills/work',
-      dest: '/tmp/agents/work',
+      label: '~/.agents/skills (work* 5 技能)',
+      dest: '/tmp/agents/skills',
       status: 'installed',
       sourceHash: 'abc123',
       targetHash: 'abc123',
-      fileCount: 3
+      fileCount: 7
     },
     {
       id: 'claude',
-      label: '~/.claude/skills/work',
-      dest: '/tmp/claude/work',
+      label: '~/.claude/skills (work* 5 技能)',
+      dest: '/tmp/claude/skills',
       status: 'outdated',
       sourceHash: 'abc123',
       targetHash: 'old999',
-      fileCount: 2
+      fileCount: 3
     }
   ],
   settings: BASE_SETTINGS,

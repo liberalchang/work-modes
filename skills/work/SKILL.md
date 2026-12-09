@@ -1,11 +1,11 @@
 ---
 name: work
 description: >-
-  Unified Orca 4-mode workflow skill triggered by /work, $work, or requests for
-  快捷直办 (Quick), 操作员 (Operator), 移交 (Takeover), 多线开发 (Multi-line),
-  or 归还工作区 (Return takeover worktree). Works across any Bot and any Git or
-  folder project in Orca with dual-entry support (Project Agent pure relay or
-  Bot direct orchestration).
+  统一工作流总入口 / 快捷直办（Quick）——支持 /work 交互向导及 /work-op、/work-take、/work-multi、/work-return 快捷子命令。
+  Unified Orca workflow dispatcher & Quick mode (快捷直办), plus direct shortcuts
+  /work-op (Operator), /work-take (Takeover), /work-multi (Multi-line), and
+  /work-return (Return takeover worktree) across any Bot and any Git or folder
+  project with dual-entry support (Project Agent pure relay or Bot orchestration).
 ---
 
 # `/work` — Unified Orca Workflow Skill
@@ -27,14 +27,17 @@ Execution Mode (composable onto `op` and `take`)
 
 ## Command Syntax
 
-| Command | Meaning |
-| --- | --- |
-| `/work` | Interactive guided wizard — ask for mode, project (if needed), multi-line option, and requirement |
-| `/work quick <task>` | Run directly inside the Bot's own workspace (docs, notes, research, analysis) |
-| `/work op [project] <requirement> [--multi] [--agents a,b] [--pool]` | Operator mode: Bot orchestrates on a project-parented worktree (`task/<slug>`) |
-| `/work take [project] <requirement> [--multi] [--agents a,b] [--existing [wt]] [--master]` | Takeover mode: parent task worktree under Bot; record origin lineage for safe return |
-| `/work return [task\|worktree]` | Return a Bot-parented takeover worktree (and any child worktrees) back to its project |
-| `/work status` | List active takeovers, tracked Bot Items, and running multi-line candidates |
+Orca's `/` slash-command picker lists one top-level entry per skill directory, so `work-modes` ships `/work` together with 4 thin shortcut commands (`/work-op`, `/work-take`, `/work-multi`, `/work-return`) that all delegate here as the single source of truth:
+
+| Command | Shortcut Alias | Meaning |
+| --- | --- | --- |
+| `/work` | — | Interactive guided wizard — ask for mode, project (if needed), multi-line option, and requirement |
+| `/work quick <task>` | — | Run directly inside the Bot's own workspace (docs, notes, research, analysis) |
+| `/work op [project] <requirement> [--multi] [--agents a,b] [--pool]` | `/work-op [project] <requirement> [...]` | Operator mode: Bot orchestrates on a project-parented worktree (`task/<slug>`) |
+| `/work take [project] <requirement> [--multi] [--agents a,b] [--existing [wt]] [--master]` | `/work-take [project] <requirement> [...]` | Takeover mode: parent task worktree under Bot; record origin lineage for safe return |
+| `/work op\|take [project] <requirement> --multi [--agents a,b] [--pool]` | `/work-multi [project] <requirement> [--take] [--agents a,b] [--pool]` | Multi-line comparison mode: fan out across selected agents on `op` (default) or `take` base via `task/<slug>`, verify & merge winner |
+| `/work return [task\|worktree]` | `/work-return [task\|worktree]` | Return a Bot-parented takeover worktree (and any child worktrees) back to its project |
+| `/work status` | — | List active takeovers, tracked Bot Items, and running multi-line candidates |
 
 If required arguments are missing (for example `/work` with no arguments, or `/work op` without a project or requirement), run the **Interactive Wizard**:
 1. Ask which mode the user wants (`quick` / `op` / `take` / `return` / `status`).

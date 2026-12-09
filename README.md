@@ -2,16 +2,21 @@
 
 ![Work Modes Cover](assets/cover.png)
 
-[![Version](https://img.shields.io/badge/version-v0.1.2-6366f1?style=flat-square)](orca-plugin.json)
+[![Version](https://img.shields.io/badge/version-v0.1.3-6366f1?style=flat-square)](orca-plugin.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 [![Install Guide](https://img.shields.io/badge/guide-INSTALL.md-38bdf8?style=flat-square)](INSTALL.md)
-[![Bundled Skill](https://img.shields.io/badge/skill-%2Fwork-a78bfa?style=flat-square)](skills/work/SKILL.md)
+[![Bundled Skills](https://img.shields.io/badge/skills-5%20%2Fwork*%20commands-a78bfa?style=flat-square)](skills/work/SKILL.md)
 
 **Work Modes** 将 Orca 的多工作区与多 Agent 协作收束为一套直观的 **3 归属模式 × 2 执行模式** 体系，由三部分组成：
 
 1. **Orca 侧边栏插件（`Work Modes`）**：可视化切换工作模式、实时预览 `/work` 命令、集中追踪暂挂在 Bot 下的移交工作区并一键归还，同时提供首次使用一键初始化横幅与分层技能同步。
-2. **内置通用 `/work` 技能（[`skills/work/SKILL.md`](skills/work/SKILL.md)）**：零硬编码、通用于任意 Bot 与任意 Git / Folder 项目，支持 **项目会话纯传话筒** 与 **Bot 会话直接编排** 双入口。
-3. **跨平台零依赖同步脚本（[`scripts/install-skill.mjs`](scripts/install-skill.mjs)）**：基于 Node.js 原生模块实现 SHA-256 哈希校验、原子更新、过期文件清理与干净卸载。
+2. **内置 5 命令 `/work*` 快捷技能套件（`skills/work/` + 4 个薄包装快捷子技能）**：零硬编码、通用于任意 Bot 与任意 Git / Folder 项目，支持 **项目会话纯传话筒** 与 **Bot 会话直接编排** 双入口。输入 `/work` 即可在 Orca `/` 菜单中同时补全全部 5 个命令：
+   - `/work` — 统一总入口与快捷直办（[`skills/work/SKILL.md`](skills/work/SKILL.md)）
+   - `/work-op` — 操作员模式快捷入口（[`skills/work-op/SKILL.md`](skills/work-op/SKILL.md)）
+   - `/work-take` — 移交模式快捷入口（[`skills/work-take/SKILL.md`](skills/work-take/SKILL.md)）
+   - `/work-multi` — 多线对比开发快捷入口（[`skills/work-multi/SKILL.md`](skills/work-multi/SKILL.md)）
+   - `/work-return` — 归还移交工作区快捷入口（[`skills/work-return/SKILL.md`](skills/work-return/SKILL.md)）
+3. **跨平台零依赖多技能同步脚本（[`scripts/install-skill.mjs`](scripts/install-skill.mjs)）**：基于 Node.js 原生模块实现 5 目录联合 SHA-256 哈希校验、原子更新、过期文件清理与安全卸载（仅管理这 5 个目录，绝不触碰同级其他技能）。
 
 ---
 
@@ -40,17 +45,19 @@ orca plugin install liberalchang/work-modes --approve <fingerprint> --json
 ```
 
 安装完成后，打开 Orca 右侧边栏的 **Work Modes** 面板：
-- 顶部会自动弹出 **首次使用初始化：同步内置 `/work` 技能** 横幅；
-- 点击 **一键初始化（同步全局 `/work`）** 即可把 `/work` 同步到 `~/.agents/skills/work` 与 `~/.claude/skills/work`（或点击 **全部同步（含 Bot）** 一并同步到所有 Bot）；
-- 同步完成后横幅自动隐藏，任意项目或 Bot 会话即可直接输入 `/work`。
+- 顶部会自动弹出 **首次使用初始化：同步内置 `/work*` 技能套件** 横幅；
+- 点击 **一键初始化（同步全局 5 技能）** 即可将 `work`、`work-op`、`work-take`、`work-multi`、`work-return` 共 5 个技能目录安全同步到 `~/.agents/skills` 与 `~/.claude/skills` 根目录（或点击 **全部同步（含 Bot）** 一并同步到所有 Bot），**绝不影响同级其他技能目录**；
+- 同步完成后横幅自动隐藏，任意项目或 Bot 会话中输入 `/work` 即可看到全部 5 个顶层斜杠命令。
 
-### 为什么插件与 `/work` 技能需要分层同步？
+### 为什么提供 5 个独立 `/work*` 命令，以及为什么需要分层同步？
 
-在 Orca 当前的 `manifestVersion: 2` 插件规范中，`contributes.skills` 属于官方预留字段，插件安装器尚不会自动将插件包内的技能目录注入用户的全局 Agent 目录（`~/.agents/skills/`、`~/.claude/skills/`）或各个 Bot 独立目录（`~/.orca/bots/*/skills/`）。
+1. **为什么拆成 5 个独立入口**：在 Orca 的 `/` 斜杠命令选择器中，每个技能目录 `<skillsRoot>/<name>/SKILL.md` 对应一个顶层 `/<name>` 条目，子参数（如 `/work op`）不会在下拉菜单中自动补全。因此 `v0.1.3` 以 `skills/work/SKILL.md` 为唯一逻辑真源，附带 4 个薄包装快捷子技能（`work-op`、`work-take`、`work-multi`、`work-return`），让你在聊天框键入 `/work` 即可一键选出对应模式，无需死记参数名。
+2. **为什么需要分层同步**：在 Orca 当前的 `manifestVersion: 2` 插件规范中，`contributes.skills` 属于官方预留字段，插件安装器尚不会自动将插件包内的技能目录注入用户的全局 Agent 目录（`~/.agents/skills/`、`~/.claude/skills/`）或各个 Bot 独立目录（`~/.orca/bots/*/skills/`）。
 
-因此 **Work Modes** 将 `/work` 完整打包在插件的 `skills/work/` 中，并通过 **首次使用初始化横幅 + 技能页签分层同步 + `scripts/install-skill.mjs`** 弥补这一体验缺口：
-- 默认仅同步你配置的全局目标（`agents,claude`），**绝不静默篡改**各个 Bot 的私有技能目录；
-- 需要为特定 Bot 单独同步时，可在面板单行点击 **同步** 或显式执行 **全部同步（含 Bot）**。
+因此 **Work Modes** 将这 5 个技能完整打包在插件的 `skills/` 目录中，并通过 **首次使用初始化横幅 + 技能页签分层同步 + `scripts/install-skill.mjs`** 实现安全管理：
+- **严格隔离边界**：同步、哈希校验与 `--uninstall` 卸载均只操作目标根目录下的 `work`、`work-op`、`work-take`、`work-multi`、`work-return` 这 5 个受管目录，**绝不扫描、修改或删除同级其他技能**，也绝不删除根目录本身；
+- **默认不触碰 Bot**：默认仅同步你配置的全局目标（`agents,claude`），**绝不静默篡改**各个 Bot 的私有技能目录；
+- **旧版自动识别升级**：若本机此前仅安装了旧版（`v0.1.2`）单一 `work/` 目录，系统会自动标记为 `待更新（outdated）`，一键即可补齐全部 5 个快捷命令。
 
 ---
 
@@ -58,17 +65,17 @@ orca plugin install liberalchang/work-modes --approve <fingerprint> --json
 
 ### 3 归属模式 × 2 执行模式矩阵
 
-| 模式 | 命令 | 工作区归属 | 适用场景 |
-| --- | --- | --- | --- |
-| **快捷直办 (`quick`)** | `/work quick <任务>` | Bot 自身工作区 | 文档撰写、调研分析、会议纪要等非代码仓任务（严禁将代码仓放入 Bot 目录） |
-| **操作员 (`op`)** | `/work op [项目] <需求>` | 项目侧栏树（父节点为项目主工作区） | Bot 统筹编排，代码工作区始终留在项目侧栏 |
-| **移交 (`take`)** | `/work take [项目] <需求>` | 暂挂 Bot 侧栏树下，记录 `originParentWorktreeId` | 希望在 Bot 侧栏直接查看代码文件；默认新建 `task/<slug>` 不动项目主分支，完成后支持一键归还 |
-| **多线开发 (`--multi`)** | 追加 `--multi [--agents a,b] [--pool]` | 可叠加到 `op` 或 `take` | 多个 Agent 基于同一 `base_sha` 平行实现，对比 `git diff` 与测试结果后择优合入 `task/<slug>` |
+| 模式 | 快捷命令（`/` 菜单直选） | 完整等价命令 | 工作区归属 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **快捷直办 (`quick`)** | `/work quick <任务>`（或 `/work` 向导） | `/work quick <任务>` | Bot 自身工作区 | 文档撰写、调研分析、会议纪要等非代码仓任务（严禁将代码仓放入 Bot 目录） |
+| **操作员 (`op`)** | `/work-op [项目] <需求>` | `/work op [项目] <需求>` | 项目侧栏树（父节点为项目主工作区） | Bot 统筹编排，代码工作区始终留在项目侧栏 |
+| **移交 (`take`)** | `/work-take [项目] <需求>` | `/work take [项目] <需求>` | 暂挂 Bot 侧栏树下，记录 `originParentWorktreeId` | 希望在 Bot 侧栏直接查看代码文件；默认新建 `task/<slug>` 不动项目主分支，完成后支持一键归还 |
+| **多线开发 (`--multi`)** | `/work-multi [项目] <需求> [--agents a,b]` | `/work op\|take [项目] <需求> --multi [--agents a,b] [--pool]` | 可叠加到 `op`（默认）或 `take` | 多个 Agent 基于同一 `base_sha` 平行实现，对比 `git diff` 与测试结果后择优合入 `task/<slug>` |
+| **归还工作区 (`return`)** | `/work-return [工作区]` | `/work return [工作区]` | 恢复原项目父节点 | 将 Bot 下移交工作区及关联 `ml/*` 候选子工作区安全迁回原项目（不删除文件或分支） |
 
-辅助管理命令：
+辅助状态查看命令：
 
 ```text
-/work return [工作区]   # 归还移交工作区到原项目父节点，并级联处理残留的 ml/* 候选子工作区
 /work status            # 查看当前进行中的移交工作区与多线任务状态
 ```
 
@@ -122,7 +129,7 @@ sequenceDiagram
 
 ![启动页签](assets/screenshots/01-launcher-and-init.png)
 
-- **首次使用初始化横幅**：自动比对插件内置 `/work` 与全局目标目录的 SHA-256 哈希。未安装时显示 **首次使用初始化：同步内置 `/work` 技能**，存在更新时显示 **检测到内置 `/work` 技能有更新**；支持 **一键初始化（同步全局 `/work`）**、**全部同步（含 Bot）** 与 **稍后**。
+- **首次使用初始化横幅**：自动比对插件内置 5 个 `/work*` 技能与全局目标根目录的联合 SHA-256 哈希。未安装时显示 **首次使用初始化：同步内置 `/work*` 技能套件**，旧版单目录或有更新时显示 **检测到内置 `/work*` 技能套件有更新**；支持 **一键初始化（同步全局 5 技能）**、**全部同步（含 Bot）** 与 **稍后**。
 - **工作模式与项目选择**：支持 `Quick` / `Operator` / `Takeover` 切换，自动选中当前聚焦的工作区所属项目；若选中普通文件夹（`Folder`）项目，自动提示并阻止不合法的 `take` 或 `--multi` 操作。
 - **多线开发与派发方式**：打开 `--multi` 后，在「多线 Agent 列表」下方提供自动发现的**可点击已安装 Agent 按钮（chips）**，点击即可一键勾选/取消组合，同时保留文本框自由编辑顺序或重复项（如 `claude,claude,codex`）及长期缓冲池 `--pool`；支持以结构化 `handoff` 派发给目标 Bot，或直接把 `/work` 命令注入当前聚焦终端。
 - **移交目标三选项**：在 `Takeover` 模式下支持在下拉框中自由选择三种移交目标：
@@ -140,8 +147,8 @@ sequenceDiagram
   - **活跃移交卡片** 展示所属项目、分支、负责 Bot、状态徽章（`主工作区`、`待归还` / `已保留`、`已记录` / `自动发现`）与原归属父节点，提供 **归还到项目**（支持通过 `parent.selector` 回退准确级联迁移该任务下残留的 `ml/<slug>/*` 候选子工作区，绝不误伤兄弟任务）、**打开** 与 **保留在 Bot 下**；
   - **历史 / 休眠工作树折叠区（Collapsible）**：默认收起展示历史工作树数量与原因（如 `PR #12 已合并`、`侧栏已休眠 / 非活跃`），支持单行 **归还** 或 **一键全部归还到项目**（批量归还时优先恢复主工作区再恢复子工作区，仅恢复项目归属，**绝不删除任何本地文件或分支**）。
 - **技能（Skill）页签**：
-  - 列出所有全局技能目录与已发现的 Bot 技能目录，实时展示文件数与状态（`已同步` / `待更新` / `未安装`）；
-  - **同步全局目标** 严格遵循 `skillSyncTargets` 配置；**同步全部（含 Bot）** 显式覆盖所有目标；每个非已同步行均带独立 **同步** 按钮，底部附完整 `/work` 命令速查。
+  - 列出所有全局技能根目录（`~/.agents/skills (work* 5 技能)`、`~/.claude/skills (work* 5 技能)`）与已发现的 Bot 技能根目录，实时展示受管 5 技能的文件数与状态（`已同步` / `待更新` / `未安装`）；
+  - **同步全局目标** 严格遵循 `skillSyncTargets` 配置；**同步全部（含 Bot）** 显式覆盖所有目标；每个非已同步行均带独立 **同步** 按钮，底部附完整 5 命令 `/work*` 快捷速查。
 
 ### 3. 状态栏与命令面板
 
@@ -247,9 +254,9 @@ Orca 将项目分为 **Git 仓库（`git`）** 与 **普通文件夹（`folder`�
 ### 2. 首次安装为什么会提示 `approval_required` 和指纹（`--approve ap1-...`）？
 这是 Orca 的安全审批机制。`work-modes` 运行在 `trusted-worker` 模式，Orca 要求用户在审阅完整权限清单后，通过绑定当前文件与权限集合的指纹显式批准，防止未经授权的后台执行。
 
-### 3. 如何只同步 `/work` 技能到某一个指定的 Bot，而不影响其他 Bot？
-有两种方式：
-- **界面操作**：打开 **Work Modes → 技能** 页签，找到对应 `~/.orca/bots/<botFolder>/skills/work` 行，直接点击该行右侧的 **同步** 按钮；
+### 3. 如何只同步 5 个 `/work*` 技能到某一个指定的 Bot，而不影响其他 Bot 或同级技能？
+有两种方式（均仅同步 `work`、`work-op`、`work-take`、`work-multi`、`work-return` 5 个受管目录，绝不改动同级其他技能）：
+- **界面操作**：打开 **Work Modes → 技能** 页签，找到对应 `~/.orca/bots/<botFolder>/skills (work* 5 技能)` 行，直接点击该行右侧的 **同步** 按钮；
 - **命令行操作**：执行 `node "<plugin-dir>/scripts/install-skill.mjs" --target bot:<botFolder>`。
 
 ### 4. 如何本地开发、校验与测试本插件？

@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * Cross-platform zero-dependency sync script for the bundled `/work` skill.
+ * Cross-platform zero-dependency sync script for the bundled 5-command `/work*` skill suite:
+ *   work, work-op, work-take, work-multi, work-return
  *
  * Usage:
  *   node scripts/install-skill.mjs --target agents
  *   node scripts/install-skill.mjs --target claude
  *   node scripts/install-skill.mjs --target bot:<botFolderName>
  *   node scripts/install-skill.mjs --target all-global
- *   node scripts/install-skill.mjs --dest <customDir>
- *   Add --check | --uninstall | --dry-run
+ *   node scripts/install-skill.mjs --all-bots
+ *   node scripts/install-skill.mjs --dest <skillsRootDir>
+ *   Add --check | --uninstall | --dry-run | --json
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -18,7 +20,15 @@ import { fileURLToPath } from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-const DEFAULT_SOURCE_DIR = path.resolve(__dirname, '..', 'skills', 'work')
+const DEFAULT_SOURCE_DIR = path.resolve(__dirname, '..', 'skills')
+
+export const BUNDLED_SKILL_NAMES = Object.freeze([
+  'work',
+  'work-op',
+  'work-take',
+  'work-multi',
+  'work-return'
+])
 
 /**
  * Recursively collect relative POSIX-style file paths inside a directory, sorted lexicographically.
@@ -46,7 +56,7 @@ export function listFilesSorted(rootDir, prefix = '') {
 }
 
 /**
- * Compute deterministic SHA-256 hash over sorted relative paths and file contents.
+ * Compute deterministic SHA-256 hash over sorted relative paths and file contents of a single directory.
  * Returns null if directory does not exist or has no files.
  * @param {string} dir
  * @returns {{ hash: string | null, files: string[] }}
@@ -68,14 +78,84 @@ export function hashDirectory(dir) {
 }
 
 /**
- * Resolve target descriptors into `{ id, label, dest }` entries.
+ * Compute combined deterministic SHA-256 across ONLY the 5 managed bundled skill subdirectories
+ * (`work`, `work-op`, `work-take`, `work-multi`, `work-return`) under `skillsRoot`.
+ * Unmanaged sibling directories are strictly ignored.
+ * @param {string} skillsRoot
+ * @returns {{ hash: string | null, files: string[], presentSkills: string[], missingSkills: string[] }}
+ */
+export function hashBundle(skillsRoot) {
+  const sortedNames = [...BUNDLED_SKILL_NAMES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const files = []
+  const presentSet = new Set()
+
+  for (const skillName of sortedNames) {
+    const skillDir = path.join(skillsRoot, skillName)
+    const subFiles = listFilesSorted(skillDir)
+    if (subFiles.length > 0) {
+      presentSet.add(skillName)
+      for (const rel of subFiles) {
+        files.push(`${skillName}/${rel}`)
+      }
+    }
+  }
+
+  files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+
+  const presentSkills = BUNDLED_SKILL_NAMES.filter((name) => presentSet.has(name))
+  const missingSkills = BUNDLED_SKILL_NAMES.filter((name) => !presentSet.has(name))
+
+  if (files.length === 0) {
+    return { hash: null, files: [], presentSkills, missingSkills }
+  }
+
+  const hash = crypto.createHash('sha256')
+  for (const rel of files) {
+    hash.update(rel, 'utf8')
+    hash.update('\0', 'utf8')
+    const data = fs.readFileSync(path.join(skillsRoot, ...rel.split('/')))
+    hash.update(data)
+    hash.update('\0', 'utf8')
+  }
+
+  return {
+    hash: hash.digest('hex'),
+    files,
+    presentSkills,
+    missingSkills
+  }
+}
+
+/**
+ * Discover Bot folder names under `<homeDir>/.orca/bots`.
+ * @param {string} homeDir
+ * @returns {string[]}
+ */
+export function discoverBotFoldersOnDisk(homeDir) {
+  const botsRoot = path.join(homeDir, '.orca', 'bots')
+  if (!fs.existsSync(botsRoot)) return []
+  try {
+    return fs
+      .readdirSync(botsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Resolve target descriptors into `{ id, label, dest }` skills-root entries.
  * @param {string[]} targets
  * @param {string[]} customDests
  * @param {string} [homeDir]
+ * @param {{ allBots?: boolean }} [options]
  */
-export function resolveTargets(targets, customDests, homeDir = os.homedir()) {
+export function resolveTargets(targets, customDests, homeDir = os.homedir(), options = {}) {
   const resolved = []
   const seen = new Set()
+  let expandBots = Boolean(options.allBots)
 
   const add = (id, label, dest) => {
     const normalized = path.resolve(dest)
@@ -88,12 +168,14 @@ export function resolveTargets(targets, customDests, homeDir = os.homedir()) {
     const target = raw.trim()
     if (!target) continue
     if (target === 'agents') {
-      add('agents', '~/.agents/skills/work', path.join(homeDir, '.agents', 'skills', 'work'))
+      add('agents', '~/.agents/skills (work* 5 技能)', path.join(homeDir, '.agents', 'skills'))
     } else if (target === 'claude') {
-      add('claude', '~/.claude/skills/work', path.join(homeDir, '.claude', 'skills', 'work'))
+      add('claude', '~/.claude/skills (work* 5 技能)', path.join(homeDir, '.claude', 'skills'))
     } else if (target === 'all-global') {
-      add('agents', '~/.agents/skills/work', path.join(homeDir, '.agents', 'skills', 'work'))
-      add('claude', '~/.claude/skills/work', path.join(homeDir, '.claude', 'skills', 'work'))
+      add('agents', '~/.agents/skills (work* 5 技能)', path.join(homeDir, '.agents', 'skills'))
+      add('claude', '~/.claude/skills (work* 5 技能)', path.join(homeDir, '.claude', 'skills'))
+    } else if (target === 'all-bots') {
+      expandBots = true
     } else if (target.startsWith('bot:')) {
       const folder = target.slice(4).trim()
       if (!folder || folder.includes('..') || folder.includes('/') || folder.includes('\\')) {
@@ -101,12 +183,25 @@ export function resolveTargets(targets, customDests, homeDir = os.homedir()) {
       }
       add(
         `bot:${folder}`,
-        `~/.orca/bots/${folder}/skills/work`,
-        path.join(homeDir, '.orca', 'bots', folder, 'skills', 'work')
+        `~/.orca/bots/${folder}/skills (work* 5 技能)`,
+        path.join(homeDir, '.orca', 'bots', folder, 'skills')
       )
     } else {
       throw new Error(
-        `Unknown target "${target}". Expected: agents, claude, all-global, or bot:<folder>.`
+        `Unknown target "${target}". Expected: agents, claude, all-global, all-bots, or bot:<folder>.`
+      )
+    }
+  }
+
+  if (expandBots) {
+    for (const folder of discoverBotFoldersOnDisk(homeDir)) {
+      if (!folder || folder.includes('..') || folder.includes('/') || folder.includes('\\')) {
+        continue
+      }
+      add(
+        `bot:${folder}`,
+        `~/.orca/bots/${folder}/skills (work* 5 技能)`,
+        path.join(homeDir, '.orca', 'bots', folder, 'skills')
       )
     }
   }
@@ -114,34 +209,47 @@ export function resolveTargets(targets, customDests, homeDir = os.homedir()) {
   for (const dest of customDests) {
     const trimmed = dest.trim()
     if (!trimmed) continue
-    add(`dest:${path.resolve(trimmed)}`, trimmed, trimmed)
+    const normalized = path.resolve(trimmed)
+    add(`dest:${normalized}`, `${trimmed} (work* 5 技能)`, normalized)
   }
 
   return resolved
 }
 
 /**
- * Inspect sync status of one destination directory against sourceDir.
+ * Inspect sync status of one skills root destination against sourceDir (the 5-skill bundle root).
  * @param {string} sourceDir
  * @param {{ id: string, label: string, dest: string }} target
  */
 export function checkTarget(sourceDir, target) {
-  const source = hashDirectory(sourceDir)
+  const source = hashBundle(sourceDir)
   const destExists = fs.existsSync(target.dest)
-  const current = destExists ? hashDirectory(target.dest) : { hash: null, files: [] }
+  const current = destExists
+    ? hashBundle(target.dest)
+    : {
+        hash: null,
+        files: [],
+        presentSkills: [],
+        missingSkills: [...BUNDLED_SKILL_NAMES]
+      }
 
   let status = 'missing'
-  if (current.hash !== null) {
-    status = current.hash === source.hash ? 'installed' : 'outdated'
+  if (current.files.length > 0 && current.hash !== null) {
+    const allPresent = current.missingSkills.length === 0 && source.missingSkills.length === 0
+    status = allPresent && source.hash !== null && current.hash === source.hash ? 'installed' : 'outdated'
   }
 
   return {
     id: target.id,
     label: target.label,
     dest: target.dest,
+    skills: [...BUNDLED_SKILL_NAMES],
+    presentSkills: current.presentSkills,
+    missingSkills: current.missingSkills,
     status,
     sourceHash: source.hash,
     targetHash: current.hash,
+    fileCount: current.files.length,
     sourceFiles: source.files,
     targetFiles: current.files
   }
@@ -165,46 +273,68 @@ function pruneEmptySubdirs(rootDir) {
 }
 
 /**
- * Sync sourceDir into target.dest, removing stale files inside target.dest only.
+ * Sync the 5 bundled skill directories from sourceDir into target.dest, removing stale files
+ * ONLY inside each managed `<dest>/<skillName>` folder. Never modifies sibling skills.
  * @param {string} sourceDir
  * @param {{ id: string, label: string, dest: string }} target
  * @param {{ dryRun?: boolean }} [options]
  */
 export function syncTarget(sourceDir, target, options = {}) {
   const dryRun = Boolean(options.dryRun)
-  const source = hashDirectory(sourceDir)
-  if (!source.hash) {
-    throw new Error(`Bundled skill source is missing or empty: ${sourceDir}`)
+  const source = hashBundle(sourceDir)
+  if (!source.hash || source.missingSkills.length > 0) {
+    throw new Error(
+      `Bundled /work* skills source is missing or incomplete at ${sourceDir}${
+        source.missingSkills.length > 0 ? ` (missing: ${source.missingSkills.join(', ')})` : ''
+      }`
+    )
   }
 
-  const existingFiles = listFilesSorted(target.dest)
-  const sourceSet = new Set(source.files)
-  const staleFiles = existingFiles.filter((rel) => !sourceSet.has(rel))
   const operations = []
 
-  for (const rel of source.files) {
-    const srcFile = path.join(sourceDir, ...rel.split('/'))
-    const dstFile = path.join(target.dest, ...rel.split('/'))
-    operations.push({ action: 'copy', from: srcFile, to: dstFile, relativePath: rel })
-    if (!dryRun) {
-      fs.mkdirSync(path.dirname(dstFile), { recursive: true })
-      fs.copyFileSync(srcFile, dstFile)
+  for (const skillName of BUNDLED_SKILL_NAMES) {
+    const srcSkillDir = path.join(sourceDir, skillName)
+    const dstSkillDir = path.join(target.dest, skillName)
+    const srcFiles = listFilesSorted(srcSkillDir)
+    const existingFiles = listFilesSorted(dstSkillDir)
+    const srcSet = new Set(srcFiles)
+    const staleFiles = existingFiles.filter((rel) => !srcSet.has(rel))
+
+    for (const rel of srcFiles) {
+      const srcFile = path.join(srcSkillDir, ...rel.split('/'))
+      const dstFile = path.join(dstSkillDir, ...rel.split('/'))
+      operations.push({
+        action: 'copy',
+        skill: skillName,
+        from: srcFile,
+        to: dstFile,
+        relativePath: `${skillName}/${rel}`
+      })
+      if (!dryRun) {
+        fs.mkdirSync(path.dirname(dstFile), { recursive: true })
+        fs.copyFileSync(srcFile, dstFile)
+      }
+    }
+
+    for (const rel of staleFiles) {
+      const dstFile = path.join(dstSkillDir, ...rel.split('/'))
+      operations.push({
+        action: 'delete',
+        skill: skillName,
+        path: dstFile,
+        relativePath: `${skillName}/${rel}`
+      })
+      if (!dryRun && fs.existsSync(dstFile)) {
+        fs.rmSync(dstFile, { force: true })
+      }
+    }
+
+    if (!dryRun && fs.existsSync(dstSkillDir)) {
+      pruneEmptySubdirs(dstSkillDir)
     }
   }
 
-  for (const rel of staleFiles) {
-    const dstFile = path.join(target.dest, ...rel.split('/'))
-    operations.push({ action: 'delete', path: dstFile, relativePath: rel })
-    if (!dryRun && fs.existsSync(dstFile)) {
-      fs.rmSync(dstFile, { force: true })
-    }
-  }
-
-  if (!dryRun && fs.existsSync(target.dest)) {
-    pruneEmptySubdirs(target.dest)
-  }
-
-  const after = dryRun ? checkTarget(sourceDir, target) : checkTarget(sourceDir, target)
+  const after = checkTarget(sourceDir, target)
   return {
     ...after,
     dryRun,
@@ -213,24 +343,38 @@ export function syncTarget(sourceDir, target, options = {}) {
 }
 
 /**
- * Uninstall target.dest directory cleanly.
+ * Safely uninstall ONLY the 5 managed `work*` skill subdirectories under target.dest.
+ * NEVER deletes sibling skills or target.dest itself.
  * @param {{ id: string, label: string, dest: string }} target
  * @param {{ dryRun?: boolean }} [options]
  */
 export function uninstallTarget(target, options = {}) {
   const dryRun = Boolean(options.dryRun)
-  const existed = fs.existsSync(target.dest)
-  const removedFiles = existed ? listFilesSorted(target.dest) : []
-  if (existed && !dryRun) {
-    fs.rmSync(target.dest, { recursive: true, force: true })
+  const removedSkills = []
+  const removedFiles = []
+
+  for (const skillName of BUNDLED_SKILL_NAMES) {
+    const dstSkillDir = path.join(target.dest, skillName)
+    if (!fs.existsSync(dstSkillDir)) continue
+    removedSkills.push(skillName)
+    for (const rel of listFilesSorted(dstSkillDir)) {
+      removedFiles.push(`${skillName}/${rel}`)
+    }
+    if (!dryRun) {
+      fs.rmSync(dstSkillDir, { recursive: true, force: true })
+    }
   }
+
+  const existed = removedSkills.length > 0
   return {
     id: target.id,
     label: target.label,
     dest: target.dest,
+    skills: [...BUNDLED_SKILL_NAMES],
     existed,
     removed: existed && !dryRun,
     dryRun,
+    removedSkills,
     removedFiles
   }
 }
@@ -239,9 +383,11 @@ function parseArgs(argv) {
   const parsed = {
     targets: [],
     dests: [],
+    allBots: false,
     check: false,
     uninstall: false,
     dryRun: false,
+    json: true,
     sourceDir: DEFAULT_SOURCE_DIR,
     help: false
   }
@@ -256,6 +402,10 @@ function parseArgs(argv) {
       parsed.uninstall = true
     } else if (arg === '--dry-run') {
       parsed.dryRun = true
+    } else if (arg === '--all-bots') {
+      parsed.allBots = true
+    } else if (arg === '--json') {
+      parsed.json = true
     } else if (arg === '--target' || arg === '-t') {
       const next = argv[++i]
       if (!next) throw new Error('--target requires a value')
@@ -280,13 +430,17 @@ function printUsage() {
     [
       'Usage: node scripts/install-skill.mjs [options]',
       '',
+      `Managed skill bundle (${BUNDLED_SKILL_NAMES.length} skills): ${BUNDLED_SKILL_NAMES.join(', ')}`,
+      '',
       'Options:',
-      '  --target <name>   Target: agents | claude | all-global | bot:<folder> (repeatable or comma-separated)',
-      '  --dest <dir>      Install/check/uninstall directly at a custom directory',
+      '  --target <name>   Target root: agents | claude | all-global | all-bots | bot:<folder> (repeatable or comma-separated)',
+      '  --all-bots        Include all discovered Bot skill roots (~/.orca/bots/*/skills)',
+      '  --dest <dir>      Install/check/uninstall the 5 work* skill folders inside a custom skills root',
       '  --check           Inspect status (installed | outdated | missing) as JSON without modifying files',
-      '  --uninstall       Remove the synced /work skill directory at each target',
+      '  --uninstall       Safely remove ONLY the 5 managed work* folders inside each target root (keeps sibling skills)',
       '  --dry-run         Show planned operations without writing or deleting files',
-      '  --source <dir>    Override bundled skill source directory (default: skills/work)',
+      '  --json            Emit machine-readable JSON output (default)',
+      '  --source <dir>    Override bundled skills root directory (default: skills/)',
       '  -h, --help        Show this help'
     ].join('\n')
   )
@@ -302,12 +456,14 @@ function main() {
     if (args.check && args.uninstall) {
       throw new Error('Cannot combine --check and --uninstall.')
     }
-    if (args.targets.length === 0 && args.dests.length === 0) {
+    if (args.targets.length === 0 && args.dests.length === 0 && !args.allBots) {
       args.targets.push('all-global')
     }
 
-    const targets = resolveTargets(args.targets, args.dests)
-    const sourceInfo = hashDirectory(args.sourceDir)
+    const targets = resolveTargets(args.targets, args.dests, os.homedir(), {
+      allBots: args.allBots
+    })
+    const sourceInfo = hashBundle(args.sourceDir)
 
     if (args.check) {
       const results = targets.map((t) => checkTarget(args.sourceDir, t))
@@ -316,6 +472,7 @@ function main() {
           {
             ok: true,
             action: 'check',
+            skills: [...BUNDLED_SKILL_NAMES],
             sourceDir: args.sourceDir,
             sourceHash: sourceInfo.hash,
             sourceFiles: sourceInfo.files,
@@ -335,6 +492,7 @@ function main() {
           {
             ok: true,
             action: 'uninstall',
+            skills: [...BUNDLED_SKILL_NAMES],
             dryRun: args.dryRun,
             targets: results
           },
@@ -351,6 +509,7 @@ function main() {
         {
           ok: true,
           action: 'sync',
+          skills: [...BUNDLED_SKILL_NAMES],
           dryRun: args.dryRun,
           sourceDir: args.sourceDir,
           sourceHash: sourceInfo.hash,

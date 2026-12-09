@@ -344,7 +344,7 @@ async function handleSyncSkills(actionKey: string, targets?: string[]): Promise<
     }
     set(feedbackAtom, {
       tone: 'success',
-      text: `已同步 /work 技能到 ${res.synced.length} 个目标。`
+      text: `已同步 5 个 /work* 技能到 ${res.synced.length} 个目标根目录。`
     })
   } catch (err) {
     set(feedbackAtom, {
@@ -385,11 +385,12 @@ export function setup(ctx: PanelContext): void {
 }
 
 const WORK_COMMAND_CHEATSHEET = [
-  '/work quick <任务>                                      # 快捷直办（Bot 工作区）',
-  '/work op [项目] <需求> [--multi] [--agents]             # 操作员（保留在项目下）',
-  '/work take [项目] <需求> [--multi] [--existing|--master] # 移交（挂 Bot 下，可归还）',
-  '/work return [工作区]                                   # 归还移交工作区到项目',
-  '/work status                                            # 查看移交与多线状态'
+  '/work quick <任务>                                  # 快捷直办（Bot 工作区）/ 交互向导',
+  '/work-op [项目] <需求> [--multi] [--agents a,b]     # 操作员（保留在项目侧栏树）',
+  '/work-take [项目] <需求> [--existing|--master]      # 移交（暂挂 Bot 下，可归还）',
+  '/work-multi [项目] <需求> [--agents a,b] [--pool]   # 多线开发（并行对比择优合并）',
+  '/work-return [工作区]                               # 归还移交工作区到原项目',
+  '/work status                                        # 查看移交与多线状态'
 ].join('\n')
 
 function LauncherTab() {
@@ -759,8 +760,8 @@ function SkillTab() {
   return (
     <Stack gap="sm">
       <Card
-        title="内置通用 /work 技能同步"
-        description="默认仅同步全局目标（由 skillSyncTargets 配置，默认 agents,claude）；也可按需同步全部（含 Bot）或单独同步指定目录。"
+        title="内置 /work* 技能套件同步（5 技能）"
+        description="将 work、work-op、work-take、work-multi、work-return 共 5 个技能目录同步到目标技能根目录，绝不修改同级其他技能。默认仅同步全局目标（agents,claude），也可按需同步全部（含 Bot）或单独同步指定目录。"
       >
         <Stack gap="xs">
           {targets.length === 0 ? (
@@ -775,7 +776,11 @@ function SkillTab() {
                     {target.label}
                   </Text>
                   <Text size="xs" muted>
-                    {target.fileCount > 0 ? `${target.fileCount} 个文件` : '尚未同步'}
+                    {target.status === 'installed'
+                      ? `已安装 5 技能（${target.fileCount} 个文件）`
+                      : target.fileCount > 0
+                        ? `已检测到 ${target.fileCount} 个文件（需更新为 5 技能套件）`
+                        : '尚未同步'}
                   </Text>
                 </Stack>
                 <Row gap="xs" align="center">
@@ -817,7 +822,7 @@ function SkillTab() {
         </Stack>
       </Card>
 
-      <Card title="/work 命令速查">
+      <Card title="/work* 快捷命令速查">
         <Code block>{WORK_COMMAND_CHEATSHEET}</Code>
       </Card>
     </Stack>
@@ -880,11 +885,15 @@ export default function WorkModesPanel() {
         <Callout
           tone={hasMissing ? 'accent' : 'warning'}
           icon={hasMissing ? 'rocket' : 'download'}
-          title={hasMissing ? '首次使用初始化：同步内置 /work 技能' : '检测到内置 /work 技能有更新'}
+          title={
+            hasMissing
+              ? '首次使用初始化：同步内置 /work* 技能套件'
+              : '检测到内置 /work* 技能套件有更新'
+          }
         >
           <Stack gap="xs">
             <Text size="xs">
-              同步内置 /work 技能到全局 Agent 技能目录（如 ~/.agents/skills/work、~/.claude/skills/work），即可在任意项目或 Bot 会话中直接触发 /work。
+              同步 5 个内置快捷技能（/work、/work-op、/work-take、/work-multi、/work-return）到全局技能根目录（~/.agents/skills、~/.claude/skills），不影响同级其他技能；同步后输入 /work 即可在菜单中补全全部 5 个命令。
             </Text>
             <Row gap="xs" wrap>
               <Button
@@ -897,8 +906,8 @@ export default function WorkModesPanel() {
                 {busy === 'sync-init'
                   ? '同步中...'
                   : hasMissing
-                    ? '一键初始化（同步全局 /work）'
-                    : '一键更新全局 /work'}
+                    ? '一键初始化（同步全局 5 技能）'
+                    : '一键更新全局 5 技能'}
               </Button>
               <Button
                 size="sm"

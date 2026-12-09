@@ -98,8 +98,8 @@ function makeBootstrap(overrides?: Partial<BootstrapState>): BootstrapState {
     skillTargets: [
       {
         id: 'agents',
-        label: '~/.agents/skills/work',
-        dest: '/tmp/agents/work',
+        label: '~/.agents/skills (work* 5 技能)',
+        dest: '/tmp/agents/skills',
         status: 'missing',
         sourceHash: 'hash-src',
         targetHash: null,
@@ -107,12 +107,12 @@ function makeBootstrap(overrides?: Partial<BootstrapState>): BootstrapState {
       },
       {
         id: 'claude',
-        label: '~/.claude/skills/work',
-        dest: '/tmp/claude/work',
+        label: '~/.claude/skills (work* 5 技能)',
+        dest: '/tmp/claude/skills',
         status: 'outdated',
         sourceHash: 'hash-src',
         targetHash: 'old-hash',
-        fileCount: 2
+        fileCount: 3
       }
     ],
     settings: {
@@ -248,26 +248,26 @@ describe('WorkModesPanel', () => {
     const initialTargets = [
       {
         id: 'agents',
-        label: '~/.agents/skills/work',
-        dest: '/tmp/agents/work',
+        label: '~/.agents/skills (work* 5 技能)',
+        dest: '/tmp/agents/skills',
         status: 'installed' as const,
         sourceHash: 'hash-src',
         targetHash: 'hash-src',
-        fileCount: 3
+        fileCount: 7
       },
       {
         id: 'claude',
-        label: '~/.claude/skills/work',
-        dest: '/tmp/claude/work',
+        label: '~/.claude/skills (work* 5 技能)',
+        dest: '/tmp/claude/skills',
         status: 'outdated' as const,
         sourceHash: 'hash-src',
         targetHash: 'old-hash',
-        fileCount: 2
+        fileCount: 3
       },
       {
         id: 'bot:bot-chief',
-        label: '~/.orca/bots/bot-chief/skills/work',
-        dest: '/tmp/bots/bot-chief/skills/work',
+        label: '~/.orca/bots/bot-chief/skills (work* 5 技能)',
+        dest: '/tmp/bots/bot-chief/skills',
         status: 'missing' as const,
         sourceHash: 'hash-src',
         targetHash: null,
@@ -295,7 +295,7 @@ describe('WorkModesPanel', () => {
           }
           currentTargets = currentTargets.map((item) =>
             syncedIds.has(item.id)
-              ? { ...item, status: 'installed' as const, targetHash: 'hash-src', fileCount: 3 }
+              ? { ...item, status: 'installed' as const, targetHash: 'hash-src', fileCount: 7 }
               : item
           )
           return {
@@ -312,10 +312,19 @@ describe('WorkModesPanel', () => {
     // 1. Primary button syncs global targets only (empty payload -> worker uses skillSyncTargets)
     await panel.press({ role: 'button', text: '同步全局目标' })
     assert.deepEqual(syncCalls[0], {})
-    assert.ok(panel.find({ text: /已同步 \/work 技能到 2 个目标/ }))
+    assert.ok(panel.find({ text: /已同步 5 个 \/work\* 技能到 2 个目标根目录/ }))
     // Bot row is still preserved and has its per-row 同步 button (now the only non-installed row)
-    assert.ok(panel.find({ text: '~/.orca/bots/bot-chief/skills/work' }))
+    assert.ok(panel.find({ text: '~/.orca/bots/bot-chief/skills (work* 5 技能)' }))
     assert.ok(panel.find({ role: 'button', text: '同步' }))
+
+    // Verify 5-command cheatsheet renders all 5 slash commands
+    const cheatsheetCode = panel.find({ type: 'Code' })
+    assert.ok(cheatsheetCode)
+    assert.match(cheatsheetCode.text ?? '', /\/work quick/)
+    assert.match(cheatsheetCode.text ?? '', /\/work-op/)
+    assert.match(cheatsheetCode.text ?? '', /\/work-take/)
+    assert.match(cheatsheetCode.text ?? '', /\/work-multi/)
+    assert.match(cheatsheetCode.text ?? '', /\/work-return/)
 
     // 2. Per-row button syncs that specific Bot target
     await panel.press({ role: 'button', text: '同步' })
@@ -325,7 +334,7 @@ describe('WorkModesPanel', () => {
     // 3. Secondary button syncs all global + all bots explicitly
     await panel.press({ role: 'button', text: '同步全部（含 Bot）' })
     assert.deepEqual(syncCalls[2], { targets: ['all-global', 'all-bots'] })
-    assert.ok(panel.find({ text: /已同步 \/work 技能到 3 个目标/ }))
+    assert.ok(panel.find({ text: /已同步 5 个 \/work\* 技能到 3 个目标根目录/ }))
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
@@ -350,19 +359,21 @@ describe('WorkModesPanel', () => {
       }
     })
 
-    // 1. Missing global skill -> shows first-run init banner
+    // 1. Missing global skill -> shows first-run init banner mentioning all 5 commands
     panel = await mount(panelModule, { host })
-    assert.ok(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work 技能' }))
+    assert.ok(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work* 技能套件' }))
+    assert.ok(panel.find({ text: /\/work、\/work-op、\/work-take、\/work-multi、\/work-return/ }))
 
-    // 2. Clicking 一键初始化（同步全局 /work） invokes work.skill.sync {} and hides banner
-    await panel.press({ role: 'button', text: '一键初始化（同步全局 /work）' })
+    // 2. Clicking 一键初始化（同步全局 5 技能） invokes work.skill.sync {} and hides banner
+    await panel.press({ role: 'button', text: '一键初始化（同步全局 5 技能）' })
     assert.deepEqual(syncCalls, [{}])
-    assert.equal(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work 技能' }), null)
-    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }), null)
+    assert.equal(panel.find({ type: 'Callout', label: '首次使用初始化：同步内置 /work* 技能套件' }), null)
+    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work* 技能套件有更新' }), null)
 
     // 3. work.selectTab panel event switches active tab to 'skill'
     await panel.post('work.selectTab', { tab: 'skill' })
-    assert.ok(panel.find({ type: 'Card', label: '内置通用 /work 技能同步' }))
+    assert.ok(panel.find({ type: 'Card', label: '内置 /work* 技能套件同步（5 技能）' }))
+    assert.ok(panel.find({ type: 'Card', label: '/work* 快捷命令速查' }))
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
@@ -379,30 +390,30 @@ describe('WorkModesPanel', () => {
             skillTargets: [
               {
                 id: 'agents',
-                label: '~/.agents/skills/work',
-                dest: '/tmp/agents/work',
+                label: '~/.agents/skills (work* 5 技能)',
+                dest: '/tmp/agents/skills',
                 status: 'installed',
                 sourceHash: 'hash-src',
                 targetHash: 'hash-src',
-                fileCount: 3
+                fileCount: 7
               },
               {
                 id: 'claude',
-                label: '~/.claude/skills/work',
-                dest: '/tmp/claude/work',
+                label: '~/.claude/skills (work* 5 技能)',
+                dest: '/tmp/claude/skills',
                 status: 'outdated',
                 sourceHash: 'hash-src',
                 targetHash: 'old-hash',
-                fileCount: 2
+                fileCount: 3
               }
             ]
           })
       }
     })
     panel = await mount(panelModule, { host: outdatedHost })
-    assert.ok(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }))
+    assert.ok(panel.find({ type: 'Callout', label: '检测到内置 /work* 技能套件有更新' }))
     await panel.press({ role: 'button', text: '稍后' })
-    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work 技能有更新' }), null)
+    assert.equal(panel.find({ type: 'Callout', label: '检测到内置 /work* 技能套件有更新' }), null)
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])

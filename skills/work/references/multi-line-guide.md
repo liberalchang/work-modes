@@ -1,6 +1,6 @@
-# Multi-Line Development Guide (`--multi`)
+# Multi-Line Development Guide (`--multi` / `/work-multi`)
 
-Multi-line mode (`--multi`) runs two or more coding agents in parallel on the **same requirement**, compares their diffs and verification evidence from a locked base commit, and integrates the best result into `task/<slug>`.
+Multi-line mode (`--multi`, or the `/work-multi` shortcut) runs two or more coding agents in parallel on the **same requirement**, compares their diffs and verification evidence from a locked base commit, and integrates the best result into `task/<slug>`.
 
 ---
 

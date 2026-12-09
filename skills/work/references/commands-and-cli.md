@@ -1,6 +1,6 @@
 # Orca CLI Reference & Handoff Protocol
 
-This reference documents the exact Orca CLI commands, cross-shell quoting rules, `--parent-worktree` lineage rules, and canonical handoff payload shared by `/work` and the `work-modes` Orca plugin.
+This reference documents the exact Orca CLI commands, cross-shell quoting rules, `--parent-worktree` lineage rules, and canonical handoff payload shared by `/work` (plus shortcut aliases `/work-op`, `/work-take`, `/work-multi`, `/work-return`) and the `work-modes` Orca plugin.
 
 ---
 
@@ -143,7 +143,7 @@ Multiline task briefs, quotes, backticks, and `$` signs frequently break when pa
 | Scenario | Correct Flag | Pitfall to Avoid |
 | --- | --- | --- |
 | Operator (`op`) task worktree created by a Bot | `--parent-worktree "id:<repoId>::<masterPath>"` + post-create `orca worktree ps --json` check | Do NOT pass `--parent-worktree current` or `worker-start --worktree new-child` — both parent under the Bot! Immediately verify `parent.selector === "id:<repoId>::<masterPath>"` (never `folder:<uuid>`), and if mis-parented under a Bot, run `orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>"`. |
-| Takeover (`take`) task worktree created by a Bot | `--parent-worktree current` (or `folder:<botFolderId>`) | Always record `originParentWorktreeId` before reparenting so `/work return` restores exact lineage. |
+| Takeover (`take`) task worktree created by a Bot | `--parent-worktree current` (or `folder:<botFolderId>`) | Always record `originParentWorktreeId` before reparenting so `/work-return` (`/work return`) restores exact lineage. |
 | Multi-line candidate worktree (`ml/<slug>/*`) | `--parent-worktree "id:<repoId>::<taskPath>"` | Never parent candidates directly under the Bot if `task/<slug>` exists; parenting under `task/<slug>` keeps cascade return clean. |
 | Returning `--master` or previously unparented worktree | `--no-parent` | Passing an empty `--parent-worktree ""` fails validation; use `--no-parent`. |
 
