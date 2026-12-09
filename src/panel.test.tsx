@@ -789,4 +789,158 @@ describe('WorkModesPanel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('clears feedback on manual 刷新状态 click while preserving feedback across internal return refresh', async () => {
+    let bootstrapState = makeBootstrap()
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => bootstrapState,
+        'work.takeover.return': () => {
+          bootstrapState = makeBootstrap({ takeovers: [] })
+          return {
+            ok: true,
+            returnedChildren: 0,
+            stillBotOwned: false,
+            message: '已将工作区恢复为项目顶级工作区（--no-parent）。'
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: 'Work Modes 视图' }, 'takeovers')
+
+    // Internal refresh after 归还到项目 keeps the feedback banner visible
+    await panel.press({ role: 'button', text: '归还到项目' })
+    const successBanner = panel.find({
+      type: 'Text',
+      text: /已将工作区恢复为项目顶级工作区/
+    })
+    assert.ok(successBanner)
+    assert.equal(successBanner.props.tone, 'success')
+
+    // Manual click on 刷新状态 clears existing feedback banner
+    await panel.press({ type: 'IconButton', label: '刷新状态' })
+    assert.equal(panel.find({ type: 'Text', text: /已将工作区恢复为项目顶级工作区/ }), null)
+    assert.equal(panel.find({ type: 'IconButton', label: '关闭提示' }), null)
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('auto-clears stillBotOwned warning on work.stateChanged when worktree disappears, while keeping clean return toast', async () => {
+    const lockedTakeover = {
+      worktreeId: 'repo-1::/work/demo-app-task-locked',
+      selector: 'id:repo-1::/work/demo-app-task-locked',
+      displayName: 'task-locked',
+      branch: 'task/locked',
+      path: '/work/demo-app-task-locked',
+      repoId: 'repo-1',
+      projectName: 'demo-app',
+      botName: 'chief',
+      botWorktreeId: 'folder:bot-1',
+      originParentWorktreeId: 'repo-1::/work/demo-app',
+      originParentLabel: 'demo-app / main',
+      childWorktreeIds: [],
+      kept: false,
+      source: 'discovered' as const,
+      recordedAt: null,
+      isMainWorktree: false,
+      isStale: false,
+      staleReason: null,
+      hasHostSidebarActivity: true,
+      linkedPrState: null,
+      botOwnerLocked: true
+    }
+    const cleanTakeover = makeBootstrap().takeovers[0]
+    let bootstrapState = makeBootstrap({ takeovers: [lockedTakeover, cleanTakeover] })
+
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => bootstrapState,
+        'work.takeover.return': ({ worktreeId }) => {
+          if (worktreeId === lockedTakeover.worktreeId) {
+            return {
+              ok: true,
+              returnedChildren: 0,
+              stillBotOwned: true,
+              message:
+                '已将工作区父节点归还到项目；请在左侧边栏右键「父级与子级 → 移至项目」脱离。'
+            }
+          }
+          bootstrapState = makeBootstrap({ takeovers: [] })
+          return {
+            ok: true,
+            returnedChildren: 0,
+            stillBotOwned: false,
+            message: '已将工作区恢复为项目顶级工作区（--no-parent）。'
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: 'Work Modes 视图' }, 'takeovers')
+
+    // 1. Trigger stillBotOwned warning on the first card (task-locked)
+    await panel.press({ role: 'button', text: '归还到项目' })
+    assert.ok(panel.find({ type: 'Text', text: /父级与子级 → 移至项目/ }))
+
+    // If lockedTakeover is STILL present in work.stateChanged, warning remains visible
+    await panel.post('work.stateChanged', {
+      takeovers: [lockedTakeover, cleanTakeover],
+      skillTargets: [],
+      activeWorkspaceId: 'ws-main'
+    })
+    assert.ok(panel.find({ type: 'Text', text: /父级与子级 → 移至项目/ }))
+
+    // Once user deletes/moves lockedTakeover in sidebar, work.stateChanged omits it -> warning auto-clears
+    bootstrapState = makeBootstrap({ takeovers: [cleanTakeover] })
+    await panel.post('work.stateChanged', {
+      takeovers: [cleanTakeover],
+      skillTargets: [],
+      activeWorkspaceId: 'ws-main'
+    })
+    assert.equal(panel.find({ type: 'Text', text: /父级与子级 → 移至项目/ }), null)
+
+    // 2. Clean return (stillBotOwned: false) toast stays visible across subsequent work.stateChanged
+    await panel.press({ role: 'button', text: '归还到项目' })
+    assert.ok(panel.find({ type: 'Text', text: /已将工作区恢复为项目顶级工作区/ }))
+
+    await panel.post('work.stateChanged', {
+      takeovers: [],
+      skillTargets: [],
+      activeWorkspaceId: 'ws-main'
+    })
+    assert.ok(panel.find({ type: 'Text', text: /已将工作区恢复为项目顶级工作区/ }))
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('dismisses feedback banner immediately when clicking 关闭提示', async () => {
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => makeBootstrap(),
+        'work.takeover.keep': () => ({ ok: true })
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: 'Work Modes 视图' }, 'takeovers')
+
+    await panel.press({ role: 'button', text: '保留在 Bot 下' })
+    assert.ok(panel.find({ type: 'Text', text: /已标记为保留在 Bot 下/ }))
+    assert.ok(panel.find({ type: 'IconButton', label: '关闭提示' }))
+
+    await panel.press({ type: 'IconButton', label: '关闭提示' })
+    assert.equal(panel.find({ type: 'Text', text: /已标记为保留在 Bot 下/ }), null)
+    assert.equal(panel.find({ type: 'IconButton', label: '关闭提示' }), null)
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

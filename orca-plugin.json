@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "work-modes",
   "name": "Work Modes",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Unified 4-mode Orca workflow launcher (Quick, Operator, Takeover + Multi-line), takeover return manager, and bundled /work universal skill.",
   "license": "MIT",
   "author": {

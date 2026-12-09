@@ -2,7 +2,7 @@
 
 ![Work Modes Cover](assets/cover.png)
 
-[![Version](https://img.shields.io/badge/version-v0.1.4-6366f1?style=flat-square)](orca-plugin.json)
+[![Version](https://img.shields.io/badge/version-v0.1.5-6366f1?style=flat-square)](orca-plugin.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 [![Install Guide](https://img.shields.io/badge/guide-INSTALL.md-38bdf8?style=flat-square)](INSTALL.md)
 [![Bundled Skills](https://img.shields.io/badge/skills-5%20%2Fwork*%20commands-a78bfa?style=flat-square)](skills/work/SKILL.md)

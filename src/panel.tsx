@@ -80,7 +80,10 @@ const dispatchTargetAtom = atom<DispatchTarget>('dispatchTarget', 'bot', { persi
 const selectedBotAtom = atom<string>('')
 const requirementAtom = atom<string>('')
 
-const feedbackAtom = atom<{ tone: Tone; text: string } | null>(null)
+const feedbackAtom = atom<{ tone: Tone; text: string; relatedWorktreeIds?: string[] } | null>(
+  'feedback',
+  null
+)
 
 const selectedProjectAtom = derived<ProjectSummary | null>(() => {
   const id = read(selectedProjectIdAtom)
@@ -198,6 +201,20 @@ const launchPayloadAtom = derived<LaunchPayload>(() => {
 
 const commandPreviewAtom = derived<string>(() => buildWorkCommand(read(launchPayloadAtom)))
 
+function clearStaleFeedbackIfGone(nextTakeovers: readonly TakeoverRecord[]): void {
+  const current = read(feedbackAtom)
+  if (!current?.relatedWorktreeIds || current.relatedWorktreeIds.length === 0) return
+  const activeIds = new Set<string>()
+  for (const item of nextTakeovers) {
+    activeIds.add(item.worktreeId)
+    if (item.selector) activeIds.add(item.selector)
+  }
+  const stillPresent = current.relatedWorktreeIds.some((id) => activeIds.has(id))
+  if (!stillPresent) {
+    set(feedbackAtom, null)
+  }
+}
+
 function applyBootstrap(state: BootstrapState): void {
   set(projectsAtom, state.projects)
   set(workspacesAtom, state.workspaces)
@@ -206,6 +223,7 @@ function applyBootstrap(state: BootstrapState): void {
   set(botsAtom, state.bots)
   set(agentsAtom, state.agents)
   set(takeoversAtom, state.takeovers)
+  clearStaleFeedbackIfGone(state.takeovers)
   set(skillTargetsAtom, state.skillTargets)
   set(settingsAtom, state.settings)
   set(warningsList, state.warnings)
@@ -261,7 +279,10 @@ function applyBootstrap(state: BootstrapState): void {
   set(usePoolAtom, state.settings.multiLineStrategy === 'pool')
 }
 
-async function refreshBootstrap(): Promise<void> {
+async function refreshBootstrap(options?: { clearFeedback?: boolean }): Promise<void> {
+  if (options?.clearFeedback === true) {
+    set(feedbackAtom, null)
+  }
   set(loading, true)
   set(loadError, null)
   try {
@@ -303,7 +324,8 @@ async function handleReturnTakeover(worktreeId: string): Promise<void> {
     const res = await plugin.request('work.takeover.return', { worktreeId })
     set(feedbackAtom, {
       tone: res.ok ? (res.stillBotOwned ? 'warning' : 'success') : 'warning',
-      text: res.message
+      text: res.message,
+      ...(res.stillBotOwned ? { relatedWorktreeIds: [worktreeId] } : {})
     })
     if (res.ok) {
       await refreshBootstrap()
@@ -326,7 +348,8 @@ async function handleReturnBatch(worktreeIds: string[]): Promise<void> {
     const res = await plugin.request('work.takeover.returnBatch', { worktreeIds })
     set(feedbackAtom, {
       tone: res.ok ? ((res.stillBotOwnedCount ?? 0) > 0 ? 'warning' : 'success') : 'warning',
-      text: res.message
+      text: res.message,
+      ...((res.stillBotOwnedCount ?? 0) > 0 ? { relatedWorktreeIds: [...worktreeIds] } : {})
     })
     if (res.returned > 0) {
       await refreshBootstrap()
@@ -348,7 +371,8 @@ async function handleKeepTakeover(worktreeId: string): Promise<void> {
     await plugin.request('work.takeover.keep', { worktreeId })
     set(feedbackAtom, {
       tone: 'neutral',
-      text: '已标记为保留在 Bot 下，后续仍可随时归还。'
+      text: '已标记为保留在 Bot 下，后续仍可随时归还。',
+      relatedWorktreeIds: [worktreeId]
     })
     await refreshBootstrap()
   } catch (err) {
@@ -427,6 +451,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('work.stateChanged', (payload) => {
       set(takeoversAtom, payload.takeovers)
+      clearStaleFeedbackIfGone(payload.takeovers)
       if (payload.skillTargets.length > 0) {
         set(skillTargetsAtom, payload.skillTargets)
       }
@@ -947,7 +972,7 @@ export default function WorkModesPanel() {
           variant="ghost"
           size="sm"
           disabled={isLoading}
-          onPress={refreshBootstrap}
+          onPress={() => refreshBootstrap({ clearFeedback: true })}
         />
       </Row>
 
@@ -958,9 +983,18 @@ export default function WorkModesPanel() {
       ) : null}
 
       {feedback ? (
-        <Text tone={feedback.tone} size="sm">
-          {feedback.text}
-        </Text>
+        <Row justify="between" align="center" gap="xs">
+          <Text tone={feedback.tone} size="sm">
+            {feedback.text}
+          </Text>
+          <IconButton
+            icon="close"
+            label="关闭提示"
+            variant="ghost"
+            size="sm"
+            onPress={() => set(feedbackAtom, null)}
+          />
+        </Row>
       ) : null}
 
       {warnings.length > 0 ? (
