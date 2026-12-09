@@ -118,7 +118,8 @@ function buildFallbackTakeoversFromStorage(
     recordedAt: entry.recordedAt,
     isMainWorktree: Boolean(entry.isMainWorktree),
     isStale: false,
-    staleReason: null
+    staleReason: null,
+    botOwnerLocked: false
   }))
 }
 
@@ -685,6 +686,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     message: string
     returnedChildren: number
     cascadedWorktreeIds: string[]
+    stillBotOwned: boolean
   }> {
     const storedMap = await readStoredTakeovers()
     const rawWorktrees = options?.rawWorktrees ?? (await cli.listWorktrees())
@@ -699,7 +701,8 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         ok: false,
         message: `未找到需要归还的移交工作区：${worktreeIdInput}`,
         returnedChildren: 0,
-        cascadedWorktreeIds: []
+        cascadedWorktreeIds: [],
+        stillBotOwned: false
       }
     }
 
@@ -767,6 +770,13 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       cascadedWorktreeIds.push(child.worktreeId)
     }
 
+    // Re-check post-return lineage to detect Orca botOwner locks that CLI worktree set cannot clear
+    const afterWorktrees = await cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
+    const afterTarget = afterWorktrees.find(
+      (w) => w.worktreeId === worktreeId || w.selector === worktreeSelector
+    )
+    const stillBotOwned = Boolean(afterTarget?.bot && afterTarget.bot.trim().length > 0)
+
     if (storedMap[worktreeId]) {
       delete storedMap[worktreeId]
       await writeStoredTakeovers(storedMap)
@@ -776,13 +786,24 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       await refreshState({ queryCli: true, broadcast: true })
     }
 
+    const childSuffix =
+      returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''
+    const parentLabel = parentSelector
+      ? `项目父节点（${parentEntry?.displayName ?? resolvedParentId}）`
+      : '项目顶级工作区（--no-parent）'
+
+    const message = stillBotOwned
+      ? `已将工作区父节点（parentWorktreeId）归还到${parentLabel}${childSuffix}；但因该工作树由 Bot 创建，Orca CLI 无法清除其 botOwner，请在左侧边栏右键该工作树执行「父级与子级 → 移至项目」完成脱离，或合入后删除工作树。`
+      : parentSelector
+        ? `已将工作区归还到${parentLabel}${childSuffix}。`
+        : `已将工作区恢复为${parentLabel}${childSuffix}。`
+
     return {
       ok: true,
-      message: parentSelector
-        ? `已将工作区归还到项目父节点（${parentEntry?.displayName ?? resolvedParentId}）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`
-        : `已将工作区恢复为项目顶级工作区（--no-parent）${returnedChildren > 0 ? `，并同步迁移 ${returnedChildren} 个候选子工作区` : ''}。`,
+      message,
       returnedChildren,
-      cascadedWorktreeIds
+      cascadedWorktreeIds,
+      stillBotOwned
     }
   }
 
@@ -794,7 +815,8 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     return {
       ok: res.ok,
       message: res.message,
-      returnedChildren: res.returnedChildren
+      returnedChildren: res.returnedChildren,
+      stillBotOwned: res.stillBotOwned
     }
   })
 
@@ -805,6 +827,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         ok: true,
         returned: 0,
         failed: 0,
+        stillBotOwnedCount: 0,
         message: '没有需要批量归还的工作区。'
       }
     }
@@ -827,6 +850,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 
     let returned = 0
     let failed = 0
+    let stillBotOwnedCount = 0
     const handled = new Set<string>()
 
     for (const id of sortedIds) {
@@ -843,6 +867,9 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         })
         if (res.ok) {
           returned += 1
+          if (res.stillBotOwned) {
+            stillBotOwnedCount += 1
+          }
           handled.add(canonicalId)
           for (const cascadedId of res.cascadedWorktreeIds) {
             handled.add(cascadedId)
@@ -860,14 +887,21 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 
     await refreshState({ queryCli: true, broadcast: true })
 
+    const baseMessage =
+      failed === 0
+        ? `已批量归还 ${returned} 个工作区到原项目（未删除任何本地文件或分支）。`
+        : `已归还 ${returned} 个工作区，${failed} 个归还失败（未删除任何本地文件或分支）。`
+    const stillBotOwnedNote =
+      stillBotOwnedCount > 0
+        ? `其中 ${stillBotOwnedCount} 个由 Bot 创建的工作树仍保留 botOwner，请在左侧边栏右键「父级与子级 → 移至项目」完成脱离（或合入后删除工作树）。`
+        : ''
+
     return {
       ok: failed === 0,
       returned,
       failed,
-      message:
-        failed === 0
-          ? `已批量归还 ${returned} 个工作区到原项目（未删除任何本地文件或分支）。`
-          : `已归还 ${returned} 个工作区，${failed} 个归还失败（未删除任何本地文件或分支）。`
+      stillBotOwnedCount,
+      message: stillBotOwnedNote ? `${baseMessage}${stillBotOwnedNote}` : baseMessage
     }
   })
 

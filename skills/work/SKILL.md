@@ -104,6 +104,7 @@ When you are running inside a **Bot home workspace** (or receiving a `[Work Mode
   ```
   orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>" --json
   ```
+- **Orca `botOwner` Creation Boundary**: any worktree newly created via `orca worktree create` from inside a Bot session carries `botOwner: { how: "created" }`, which `orca worktree set` does not strip — so it remains visible under the Bot sidebar even when `parentWorktreeId` points to the Project master. For true project-sidebar Operator mode, initiate from a **Project worktree** (the Work Modes panel also auto-disables `op` while focused inside a Bot view), or detach a Bot-created worktree in the Orca sidebar via right-click `父级与子级 → 移至项目`.
 - **CRITICAL PITFALL**: NEVER call `orca orchestration worker-start --worktree new-child` directly from a Bot session for Operator mode. Orca parents `new-child` under the caller (the Bot!), silently turning Operator mode into Takeover mode. Always create/target the project-parented worktree explicitly first, then dispatch workers with `--worktree <taskWorktreeSelector>` (omitting `--repo`).
 - **Expected Trade-off**: In `op` mode, the Bot chat's right-hand file panel shows the Bot's own folder, NOT the project's source files. Inform the user to open the project worktree when inspecting code files directly.
 
@@ -130,7 +131,7 @@ When you are running inside a **Bot home workspace** (or receiving a `[Work Mode
   - Record `originParentWorktreeId: null` (`--no-parent`) so returning restores it as a top-level project checkout.
 - **Mandatory Completion Choice**:
   When work in `take` mode completes, **ALWAYS** present three explicit choices to the user and wait for their decision:
-  1. **归还到项目 (Return to Project)**: run `orca worktree set --worktree <taskWorktree> --parent-worktree <originParent>` (or `--no-parent` if `originParent` was `null`). Also check `orca worktree ps --json` for any unremoved child candidate worktrees whose parent is the Bot, and re-parent them under `<taskWorktree>` or remove them so **zero orphan worktrees** remain under the Bot.
+  1. **归还到项目 (Return to Project)**: run `orca worktree set --worktree <taskWorktree> --parent-worktree <originParent>` (or `--no-parent` if `originParent` was `null`). Also check `orca worktree ps --json` for any unremoved child candidate worktrees whose parent is the Bot, and re-parent them under `<taskWorktree>` or remove them so **zero orphan worktrees** remain under the Bot. Re-check `orca worktree ps --json` afterward: if the worktree was originally created inside a Bot session (`botOwner: { how: "created" }`), CLI `worktree set` restores `parentWorktreeId` to the project but cannot clear `botOwner` — inform the user honestly to finish detaching it in the sidebar via right-click `父级与子级 → 移至项目` (or remove the worktree after merging).
   2. **保留在 Bot 下 (Keep under Bot)**: keep the worktree under the Bot for ongoing PR review follow-ups or phase-2 iterations.
   3. **合并并清理 (Merge & Clean Up)**: merge into the target branch or open a PR, then remove the task worktree (`orca worktree rm`).
 

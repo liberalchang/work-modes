@@ -20,11 +20,17 @@ declare module 'orca' {
     }
     'work.takeover.return': {
       input: { worktreeId: string; targetParentId?: string | null }
-      output: { ok: boolean; message: string; returnedChildren: number }
+      output: { ok: boolean; message: string; returnedChildren: number; stillBotOwned?: boolean }
     }
     'work.takeover.returnBatch': {
       input: { worktreeIds: string[] }
-      output: { ok: boolean; returned: number; failed: number; message: string }
+      output: {
+        ok: boolean
+        returned: number
+        failed: number
+        stillBotOwnedCount?: number
+        message: string
+      }
     }
     'work.takeover.keep': {
       input: { worktreeId: string }

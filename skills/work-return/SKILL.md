@@ -15,5 +15,6 @@ This is a thin shortcut entry for `/work return`. **Single source of truth**: re
   1. Inspect `orca worktree ps --json` and Bot Items to locate Bot-parented takeover worktree(s) and their recorded `originParentWorktreeId` (if omitted and multiple active takeovers exist, list them and ask which to return).
   2. Reparent each target worktree back to its recorded `originParentWorktreeId` via `orca worktree set --worktree <selector> --parent-worktree <originParent>` (or `--no-parent` for project main / previously top-level worktrees).
   3. Cascade any unremoved `ml/<slug>/*` candidate child worktrees still parented under the Bot onto `task/<slug>` so zero orphan worktrees remain under the Bot.
-  4. **Never delete local files or Git branches** during return unless the user explicitly asks to clean them up.
+  4. Re-check `orca worktree ps --json`: if the worktree was originally created inside a Bot session (`botOwner: { how: "created" }`), CLI `worktree set` moves `parentWorktreeId` back to the project but cannot clear `botOwner` — remind the user to complete detaching it in the sidebar via right-click `父级与子级 → 移至项目` (or remove the worktree after merging).
+  5. **Never delete local files or Git branches** during return unless the user explicitly asks to clean them up.
 - CLI reference: `../work/references/commands-and-cli.md`.

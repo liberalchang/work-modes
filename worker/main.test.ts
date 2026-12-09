@@ -1335,4 +1335,297 @@ describe('worker handlers, commands, events, and skill sync', () => {
     assert.equal(cliCheckMissing.targets[0].status, 'missing')
     assert.equal(cliCheckMissing.targets[0].fileCount, 0)
   })
+
+  test('discoverTakeoversFromWorktrees detects botOwner-locked roots without double-counting nested ml/* candidates', () => {
+    const botOwnedPs = JSON.stringify({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: 'folder-workspace',
+            worktreeId: 'folder:bot-home-1',
+            repoId: 'folder-workspace:bots',
+            repo: 'Bots',
+            path: '/home/user/.orca/bots/chief-home',
+            branch: '',
+            isMainWorktree: false,
+            bot: 'chief',
+            botHome: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'chief',
+            address: { worktree: 'folder:bot-home-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo',
+            branch: 'refs/heads/main',
+            isMainWorktree: true,
+            bot: null,
+            parentWorktreeId: null,
+            childWorktreeIds: ['repo-1::/work/demo-multi-smoke'],
+            displayName: 'main',
+            address: { worktree: 'id:repo-1::/work/demo' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-multi-smoke',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-multi-smoke',
+            branch: 'refs/heads/task/multi-smoke',
+            isMainWorktree: false,
+            bot: 'chief',
+            parentWorktreeId: 'repo-1::/work/demo',
+            childWorktreeIds: [
+              'repo-1::/work/demo-ml-claude-1',
+              'repo-1::/work/demo-ml-codex-1'
+            ],
+            displayName: 'multi-smoke',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'id:repo-1::/work/demo' },
+            address: { worktree: 'id:repo-1::/work/demo-multi-smoke' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-ml-claude-1',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-ml-claude-1',
+            branch: 'refs/heads/ml/multi-smoke/claude-1',
+            isMainWorktree: false,
+            bot: 'chief',
+            parentWorktreeId: 'repo-1::/work/demo-multi-smoke',
+            childWorktreeIds: [],
+            displayName: 'multi-smoke · claude-1',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'id:repo-1::/work/demo-multi-smoke' },
+            address: { worktree: 'id:repo-1::/work/demo-ml-claude-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-ml-codex-1',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-ml-codex-1',
+            branch: 'refs/heads/ml/multi-smoke/codex-1',
+            isMainWorktree: false,
+            bot: 'chief',
+            parentWorktreeId: 'repo-1::/work/demo-multi-smoke',
+            childWorktreeIds: [],
+            displayName: 'multi-smoke · codex-1',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'id:repo-1::/work/demo-multi-smoke' },
+            address: { worktree: 'id:repo-1::/work/demo-ml-codex-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-direct-take',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-direct-take',
+            branch: 'refs/heads/task/direct-take',
+            isMainWorktree: false,
+            bot: null,
+            parentWorktreeId: 'folder:bot-home-1',
+            childWorktreeIds: [],
+            displayName: 'direct-take',
+            hasHostSidebarActivity: true,
+            status: 'active',
+            parent: { selector: 'folder:bot-home-1' },
+            address: { worktree: 'id:repo-1::/work/demo-direct-take' }
+          }
+        ]
+      }
+    })
+
+    const parsed = parseWorktreePs(botOwnedPs)
+    const takeovers = discoverTakeoversFromWorktrees(parsed, {})
+    assert.equal(takeovers.length, 2)
+
+    const lockedRoot = takeovers.find((t) => t.worktreeId === 'repo-1::/work/demo-multi-smoke')
+    assert.ok(lockedRoot)
+    assert.equal(lockedRoot.botOwnerLocked, true)
+    assert.equal(lockedRoot.botName, 'chief')
+    assert.equal(lockedRoot.botWorktreeId, 'folder:bot-home-1')
+    assert.equal(lockedRoot.originParentWorktreeId, 'repo-1::/work/demo')
+    assert.equal(lockedRoot.originParentLabel, 'demo / main')
+    assert.deepEqual(lockedRoot.childWorktreeIds.sort(), [
+      'repo-1::/work/demo-ml-claude-1',
+      'repo-1::/work/demo-ml-codex-1'
+    ])
+
+    // Nested ml/* candidates MUST NOT be emitted as separate takeover roots
+    assert.equal(
+      takeovers.some((t) => t.worktreeId.includes('ml-claude-1') || t.worktreeId.includes('ml-codex-1')),
+      false
+    )
+
+    // Direct Bot-home parented takeover keeps botOwnerLocked = false
+    const directTake = takeovers.find((t) => t.worktreeId === 'repo-1::/work/demo-direct-take')
+    assert.ok(directTake)
+    assert.equal(directTake.botOwnerLocked, false)
+  })
+
+  test('work.takeover.return and returnBatch re-check post-return botOwner and report stillBotOwned honestly', async () => {
+    const fakeHome = makeTempDir('wm-still-bot-home-')
+    let keepBotOwnerAfterReturn = true
+
+    const makePs = () =>
+      JSON.stringify({
+        ok: true,
+        result: {
+          worktrees: [
+            {
+              workspaceKind: 'folder-workspace',
+              worktreeId: 'folder:bot-home-1',
+              repoId: 'folder-workspace:bots',
+              repo: 'Bots',
+              path: '/home/user/.orca/bots/chief-home',
+              branch: '',
+              isMainWorktree: false,
+              bot: 'chief',
+              botHome: true,
+              parentWorktreeId: null,
+              childWorktreeIds: [],
+              displayName: 'chief',
+              address: { worktree: 'folder:bot-home-1' }
+            },
+            {
+              workspaceKind: 'git',
+              worktreeId: 'repo-1::/work/demo',
+              repoId: 'repo-1',
+              repo: 'demo',
+              path: '/work/demo',
+              branch: 'refs/heads/main',
+              isMainWorktree: true,
+              bot: null,
+              parentWorktreeId: null,
+              childWorktreeIds: [],
+              displayName: 'main',
+              address: { worktree: 'id:repo-1::/work/demo' }
+            },
+            {
+              workspaceKind: 'git',
+              worktreeId: 'repo-1::/work/demo-locked-1',
+              repoId: 'repo-1',
+              repo: 'demo',
+              path: '/work/demo-locked-1',
+              branch: 'refs/heads/task/locked-1',
+              isMainWorktree: false,
+              bot: keepBotOwnerAfterReturn ? 'chief' : null,
+              parentWorktreeId: 'repo-1::/work/demo',
+              childWorktreeIds: [],
+              displayName: 'locked-1',
+              hasHostSidebarActivity: true,
+              status: 'active',
+              parent: { selector: 'id:repo-1::/work/demo' },
+              address: { worktree: 'id:repo-1::/work/demo-locked-1' }
+            },
+            {
+              workspaceKind: 'git',
+              worktreeId: 'repo-1::/work/demo-normal-1',
+              repoId: 'repo-1',
+              repo: 'demo',
+              path: '/work/demo-normal-1',
+              branch: 'refs/heads/task/normal-1',
+              isMainWorktree: false,
+              bot: null,
+              parentWorktreeId: 'folder:bot-home-1',
+              childWorktreeIds: [],
+              displayName: 'normal-1',
+              hasHostSidebarActivity: true,
+              status: 'active',
+              parent: { selector: 'folder:bot-home-1' },
+              address: { worktree: 'id:repo-1::/work/demo-normal-1' }
+            }
+          ]
+        }
+      })
+
+    const cliRunner: CliRunner = async (args) => {
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: makePs(), stderr: '', exitCode: 0 }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: false })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, { cliRunner, skillSync })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+
+    const worker = await mountWorker(testMain, { host })
+
+    // 1. Single return when botOwner persists after reparent -> stillBotOwned: true with sidebar right-click guidance
+    const lockedRes = await worker.request('work.takeover.return', {
+      worktreeId: 'repo-1::/work/demo-locked-1'
+    })
+    assert.equal(lockedRes.ok, true)
+    assert.equal(lockedRes.stillBotOwned, true)
+    assert.match(lockedRes.message, /父级与子级 → 移至项目/)
+
+    // 2. Single return when botOwner is cleared -> stillBotOwned: false
+    const normalRes = await worker.request('work.takeover.return', {
+      worktreeId: 'repo-1::/work/demo-normal-1'
+    })
+    assert.equal(normalRes.ok, true)
+    assert.equal(normalRes.stillBotOwned, false)
+    assert.equal(normalRes.message.includes('父级与子级 → 移至项目'), false)
+
+    // 3. Batch return with 1 locked + 1 normal -> stillBotOwnedCount: 1 with guidance
+    const batchLockedRes = await worker.request('work.takeover.returnBatch', {
+      worktreeIds: ['repo-1::/work/demo-locked-1', 'repo-1::/work/demo-normal-1']
+    })
+    assert.equal(batchLockedRes.ok, true)
+    assert.equal(batchLockedRes.returned, 2)
+    assert.equal(batchLockedRes.stillBotOwnedCount, 1)
+    assert.match(batchLockedRes.message, /父级与子级 → 移至项目/)
+
+    // 4. When botOwner is cleared on all worktrees -> stillBotOwned: false and stillBotOwnedCount: 0
+    keepBotOwnerAfterReturn = false
+    const clearedRes = await worker.request('work.takeover.return', {
+      worktreeId: 'repo-1::/work/demo-locked-1'
+    })
+    assert.equal(clearedRes.ok, true)
+    assert.equal(clearedRes.stillBotOwned, false)
+
+    const batchClearedRes = await worker.request('work.takeover.returnBatch', {
+      worktreeIds: ['repo-1::/work/demo-locked-1', 'repo-1::/work/demo-normal-1']
+    })
+    assert.equal(batchClearedRes.ok, true)
+    assert.equal(batchClearedRes.stillBotOwnedCount, 0)
+    assert.equal(batchClearedRes.message.includes('父级与子级 → 移至项目'), false)
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
 })

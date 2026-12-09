@@ -2,7 +2,7 @@
 
 ![Work Modes Cover](assets/cover.png)
 
-[![Version](https://img.shields.io/badge/version-v0.1.3-6366f1?style=flat-square)](orca-plugin.json)
+[![Version](https://img.shields.io/badge/version-v0.1.4-6366f1?style=flat-square)](orca-plugin.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 [![Install Guide](https://img.shields.io/badge/guide-INSTALL.md-38bdf8?style=flat-square)](INSTALL.md)
 [![Bundled Skills](https://img.shields.io/badge/skills-5%20%2Fwork*%20commands-a78bfa?style=flat-square)](skills/work/SKILL.md)
@@ -130,7 +130,7 @@ sequenceDiagram
 ![启动页签](assets/screenshots/01-launcher-and-init.png)
 
 - **首次使用初始化横幅**：自动比对插件内置 5 个 `/work*` 技能与全局目标根目录的联合 SHA-256 哈希。未安装时显示 **首次使用初始化：同步内置 `/work*` 技能套件**，旧版单目录或有更新时显示 **检测到内置 `/work*` 技能套件有更新**；支持 **一键初始化（同步全局 5 技能）**、**全部同步（含 Bot）** 与 **稍后**。
-- **工作模式与项目选择**：支持 `Quick` / `Operator` / `Takeover` 切换，自动选中当前聚焦的工作区所属项目；若选中普通文件夹（`Folder`）项目，自动提示并阻止不合法的 `take` 或 `--multi` 操作。
+- **工作模式与项目选择**：支持 `Quick` / `Operator` / `Takeover` 切换，自动选中当前聚焦的工作区所属项目；当焦点位于 **Bot 视图**（Bot Home 目录或 Bot 移交工作区）时，面板会自动禁用 **操作员 (`op`)** 选项并平滑切换至 **移交 (`take`)**（因 Orca 对 Bot 会话内 `orca worktree create` 创建的工作树固定附加 `botOwner: { how: "created" }`，请切换至项目工作区再启动 `op`，或改用 `移交 / 快捷直办`）；若选中普通文件夹（`Folder`）项目，自动提示并阻止不合法的 `take` 或 `--multi` 操作。
 - **多线开发与派发方式**：打开 `--multi` 后，在「多线 Agent 列表」下方提供自动发现的**可点击已安装 Agent 按钮（chips）**，点击即可一键勾选/取消组合，同时保留文本框自由编辑顺序或重复项（如 `claude,claude,codex`）及长期缓冲池 `--pool`；支持以结构化 `handoff` 派发给目标 Bot，或直接把 `/work` 命令注入当前聚焦终端。
 - **移交目标三选项**：在 `Takeover` 模式下支持在下拉框中自由选择三种移交目标：
   1. **新建 `task/<slug>` 任务工作区（推荐）**：项目主入口留在项目区；
@@ -143,8 +143,8 @@ sequenceDiagram
 ![移交与技能页签](assets/screenshots/02-takeovers-and-skill.png)
 
 - **移交（Takeovers）页签**：
-  - 自动发现所有挂在任意 Bot 下的 Git 工作区，并结合插件持久化的 `originParentWorktreeId` 区分 **活跃移交工作区** 与 **历史 / 休眠工作树**（关联 PR 已合并/关闭，或已在侧栏休眠且非活跃），顶部徽章与底部状态栏仅统计活跃移交数量，避免历史工作树干扰；
-  - **活跃移交卡片** 展示所属项目、分支、负责 Bot、状态徽章（`主工作区`、`待归还` / `已保留`、`已记录` / `自动发现`）与原归属父节点，提供 **归还到项目**（支持通过 `parent.selector` 回退准确级联迁移该任务下残留的 `ml/<slug>/*` 候选子工作区，绝不误伤兄弟任务）、**打开** 与 **保留在 Bot 下**；
+  - 自动发现所有挂在任意 Bot 下（包括直接挂在 Bot Home 下，以及父节点已指回项目但仍带有 `botOwner` 归属的根工作树，同时遵循树根规则不重复计数嵌套的 `ml/<slug>/*` 候选子工作树）的 Git 工作区，并结合插件持久化的 `originParentWorktreeId` 区分 **活跃移交工作区** 与 **历史 / 休眠工作树**（关联 PR 已合并/关闭，或已在侧栏休眠且非活跃），顶部徽章与底部状态栏仅统计活跃移交数量，避免历史工作树干扰；
+  - **活跃移交卡片** 展示所属项目、分支、负责 Bot、状态徽章（`主工作区`、`待归还` / `Bot 创建锁定` / `已保留`、`已记录` / `自动发现`）与原归属父节点，提供 **归还到项目**（支持通过 `parent.selector` 回退准确级联迁移该任务下残留的 `ml/<slug>/*` 候选子工作区，绝不误伤兄弟任务；归还后自动复查 `orca worktree ps`，若因 Bot 创建仍保留 `botOwner`，如实以 warning 提示在左侧边栏右键 **「父级与子级 → 移至项目」** 完成脱离或合入后删除工作树）、**打开** 与 **保留在 Bot 下**；
   - **历史 / 休眠工作树折叠区（Collapsible）**：默认收起展示历史工作树数量与原因（如 `PR #12 已合并`、`侧栏已休眠 / 非活跃`），支持单行 **归还** 或 **一键全部归还到项目**（批量归还时优先恢复主工作区再恢复子工作区，仅恢复项目归属，**绝不删除任何本地文件或分支**）。
 - **技能（Skill）页签**：
   - 列出所有全局技能根目录（`~/.agents/skills (work* 5 技能)`、`~/.claude/skills (work* 5 技能)`）与已发现的 Bot 技能根目录，实时展示受管 5 技能的文件数与状态（`已同步` / `待更新` / `未安装`）；
@@ -259,7 +259,12 @@ Orca 将项目分为 **Git 仓库（`git`）** 与 **普通文件夹（`folder`�
 - **界面操作**：打开 **Work Modes → 技能** 页签，找到对应 `~/.orca/bots/<botFolder>/skills (work* 5 技能)` 行，直接点击该行右侧的 **同步** 按钮；
 - **命令行操作**：执行 `node "<plugin-dir>/scripts/install-skill.mjs" --target bot:<botFolder>`。
 
-### 4. 如何本地开发、校验与测试本插件？
+### 4. 为什么在 Bot 视图下操作员模式（`op`）会自动禁用，以及部分归还后会提示右键「父级与子级 → 移至项目」？
+这是 Orca 的底层 `botOwner` 边界：任何在 Bot 会话中通过 `orca worktree create` 新建的工作树都会携带 `botOwner: { how: "created" }`，而 CLI 的 `orca worktree set --parent-worktree` 仅恢复 `parentWorktreeId`，不会剥离该 `botOwner` 标记。因此：
+- 在 **Bot 视图** 中，面板会自动禁用 `操作员 (op)` 并切换到 `移交 (take)`，真正需要代码工作树留在项目侧栏树的 `op` 任务请切换到**项目工作区**后发起；
+- 对 Bot 创建的工作树执行 `/work-return` 或点击 **归还到项目** 时，插件会先恢复项目父节点关系并复查状态，若仍存在 `botOwner` 则标注 `Bot 创建锁定` 并提示在左侧边栏右键 **「父级与子级 → 移至项目」** 完成最终脱离（或在合入后直接删除该工作树）。
+
+### 5. 如何本地开发、校验与测试本插件？
 
 ```bash
 orca plugin types . --json

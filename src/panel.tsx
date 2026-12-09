@@ -87,6 +87,42 @@ const selectedProjectAtom = derived<ProjectSummary | null>(() => {
   return read(projectsAtom).find((p) => p.id === id) ?? null
 })
 
+export function isWorkspaceInBotContext(
+  activeWorkspaceId: string | null,
+  bots: readonly BotSummary[],
+  workspaces: readonly WorkspaceSummary[],
+  takeovers: readonly TakeoverRecord[]
+): string | null {
+  if (!activeWorkspaceId) return null
+
+  const matchedBot = bots.find((b) => b.worktreeId === activeWorkspaceId)
+  if (matchedBot) return matchedBot.name
+
+  const matchedWs = workspaces.find((w) => w.id === activeWorkspaceId && w.kind === 'folder')
+  if (matchedWs) {
+    const normalizedPath = matchedWs.path.replace(/\\/g, '/').toLowerCase()
+    if (normalizedPath.includes('/.orca/bots/')) {
+      return matchedWs.name || 'Bot'
+    }
+  }
+
+  const matchedTakeover = takeovers.find((t) => t.worktreeId === activeWorkspaceId)
+  if (matchedTakeover) return matchedTakeover.botName || 'Bot'
+
+  return null
+}
+
+const focusedBotAtom = derived<string | null>(() =>
+  isWorkspaceInBotContext(
+    read(activeWorkspaceIdAtom),
+    read(botsAtom),
+    read(workspacesAtom),
+    read(takeoversAtom)
+  )
+)
+
+const isFocusedInBotAtom = derived<boolean>(() => read(focusedBotAtom) !== null)
+
 function resolveConfiguredGlobalTargets(raw: string): Set<string> {
   const tokens = raw
     .split(',')
@@ -174,6 +210,18 @@ function applyBootstrap(state: BootstrapState): void {
   set(settingsAtom, state.settings)
   set(warningsList, state.warnings)
 
+  const focusedBot = isWorkspaceInBotContext(
+    state.activeWorkspaceId,
+    state.bots,
+    state.workspaces,
+    state.takeovers
+  )
+  const inBot = focusedBot !== null
+  if (inBot && read(modeAtom) === 'op') {
+    set(modeAtom, 'take')
+    set(takeoverTargetAtom, 'new')
+  }
+
   if (!read(selectedProjectIdAtom) && state.projects.length > 0) {
     const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId)
     const preferredProject =
@@ -186,12 +234,19 @@ function applyBootstrap(state: BootstrapState): void {
   }
 
   if (!read(selectedBotAtom)) {
+    const matchedFocused = focusedBot
+      ? state.bots.find(
+          (b) => b.name.toLowerCase() === focusedBot.toLowerCase() || b.id === focusedBot
+        )
+      : undefined
     const defaultBot = state.settings.defaultBot.trim()
     const matchedDefault = defaultBot
       ? state.bots.find((b) => b.name === defaultBot || b.id === defaultBot)
       : undefined
     const fallbackBot = state.bots.find((b) => !b.paused) ?? state.bots[0]
-    if (matchedDefault) {
+    if (matchedFocused) {
+      set(selectedBotAtom, matchedFocused.name)
+    } else if (matchedDefault) {
       set(selectedBotAtom, matchedDefault.name)
     } else if (defaultBot) {
       set(selectedBotAtom, defaultBot)
@@ -247,7 +302,7 @@ async function handleReturnTakeover(worktreeId: string): Promise<void> {
   try {
     const res = await plugin.request('work.takeover.return', { worktreeId })
     set(feedbackAtom, {
-      tone: res.ok ? 'success' : 'warning',
+      tone: res.ok ? (res.stillBotOwned ? 'warning' : 'success') : 'warning',
       text: res.message
     })
     if (res.ok) {
@@ -270,7 +325,7 @@ async function handleReturnBatch(worktreeIds: string[]): Promise<void> {
   try {
     const res = await plugin.request('work.takeover.returnBatch', { worktreeIds })
     set(feedbackAtom, {
-      tone: res.ok ? 'success' : 'warning',
+      tone: res.ok ? ((res.stillBotOwnedCount ?? 0) > 0 ? 'warning' : 'success') : 'warning',
       text: res.message
     })
     if (res.returned > 0) {
@@ -376,6 +431,16 @@ export function setup(ctx: PanelContext): void {
         set(skillTargetsAtom, payload.skillTargets)
       }
       set(activeWorkspaceIdAtom, payload.activeWorkspaceId)
+      const focusedBot = isWorkspaceInBotContext(
+        payload.activeWorkspaceId,
+        read(botsAtom),
+        read(workspacesAtom),
+        payload.takeovers
+      )
+      if (focusedBot !== null && read(modeAtom) === 'op') {
+        set(modeAtom, 'take')
+        set(takeoverTargetAtom, 'new')
+      }
     }),
     plugin.on('work.selectTab', ({ tab }) => {
       set(activeTab, tab)
@@ -407,6 +472,7 @@ function LauncherTab() {
   const preview = read(commandPreviewAtom)
   const existingWts = read(existingWorktreesForProjectAtom)
   const rawTakeoverTarget = read(takeoverTargetAtom)
+  const isFocusedInBot = read(isFocusedInBotAtom)
 
   const projectOptions = projects.map((p) => ({
     value: p.id,
@@ -444,7 +510,13 @@ function LauncherTab() {
   const missingProject = mode !== 'quick' && !selectedProject
   const missingBot = dispatchTarget === 'bot' && !selectedBot.trim()
   const missingRequirement = requirement.trim().length === 0
-  const canLaunch = !busy && !isFolderBlocked && !missingProject && !missingBot && !missingRequirement
+  const canLaunch =
+    !busy &&
+    !isFolderBlocked &&
+    !(isFocusedInBot && mode === 'op') &&
+    !missingProject &&
+    !missingBot &&
+    !missingRequirement
 
   return (
     <Stack gap="sm">
@@ -452,6 +524,7 @@ function LauncherTab() {
         label="工作模式"
         value={mode}
         onChange={(value) => {
+          if (isFocusedInBot && value === 'op') return
           set(modeAtom, value as WorkMode)
           set(takeoverTargetAtom, 'new')
         }}
@@ -464,7 +537,10 @@ function LauncherTab() {
           {
             value: 'op',
             label: '操作员 (Operator)',
-            description: 'Bot 负责编排，代码工作区留在项目侧栏树下'
+            disabled: isFocusedInBot,
+            description: isFocusedInBot
+              ? '当前在 Bot 视图下已禁用（Bot 新建工作树会固定归属 Bot）；请切换到项目工作区使用，或改用「移交 / 快捷直办」'
+              : 'Bot 负责编排，代码工作区留在项目侧栏树下'
           },
           {
             value: 'take',
@@ -491,7 +567,9 @@ function LauncherTab() {
           {selectedProject?.kind === 'folder' ? (
             <Callout tone="warning" title="普通文件夹工作区限制" icon="warning">
               <Text size="xs">
-                Folder 项目不能执行 git worktree 或 --parent-worktree 移交。可使用快捷直办或操作员模式直接协作，或在确认后手动 git init。
+                {isFocusedInBot
+                  ? 'Folder 项目不能执行 git worktree 或 --parent-worktree 移交。可使用快捷直办，或切换到项目工作区后使用操作员模式协作，或在确认后手动 git init。'
+                  : 'Folder 项目不能执行 git worktree 或 --parent-worktree 移交。可使用快捷直办或操作员模式直接协作，或在确认后手动 git init。'}
               </Text>
             </Callout>
           ) : null}
@@ -660,9 +738,14 @@ function TakeoversTab() {
             <Row gap="xs" wrap>
               <Badge tone="accent">Bot: {item.botName}</Badge>
               {item.isMainWorktree ? <Badge tone="warning">主工作区</Badge> : null}
-              <Badge tone={item.kept ? 'neutral' : 'warning'}>
-                {item.kept ? '已保留' : '待归还'}
-              </Badge>
+              {item.botOwnerLocked ? (
+                <Badge tone="warning">Bot 创建锁定</Badge>
+              ) : (
+                <Badge tone={item.kept ? 'neutral' : 'warning'}>
+                  {item.kept ? '已保留' : '待归还'}
+                </Badge>
+              )}
+              {item.botOwnerLocked && item.kept ? <Badge tone="neutral">已保留</Badge> : null}
               <Badge tone="neutral">
                 {item.source === 'tracked' ? '已记录' : '自动发现'}
               </Badge>
@@ -673,6 +756,11 @@ function TakeoversTab() {
             {item.childWorktreeIds.length > 0 ? (
               <Text size="xs" muted>
                 关联子工作区：{item.childWorktreeIds.length} 个（归还时自动处理）
+              </Text>
+            ) : null}
+            {item.botOwnerLocked ? (
+              <Text size="xs" muted>
+                父节点已归属项目，但因由 Bot 创建仍留在 Bot 侧栏；请在左侧边栏右键「父级与子级 → 移至项目」脱离，或合入后删除工作树。
               </Text>
             ) : null}
             <Row gap="xs" wrap>

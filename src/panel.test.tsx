@@ -622,4 +622,171 @@ describe('WorkModesPanel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('disables Operator mode and auto-switches from op to take when focused in Bot view, then re-enables on project focus', async () => {
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () =>
+          makeBootstrap({
+            activeWorkspaceId: 'folder:bot-2',
+            bots: [
+              {
+                id: 'bot-1',
+                name: 'chief',
+                agent: 'codex',
+                paused: false,
+                folderName: 'bot-chief',
+                worktreeId: 'folder:bot-1'
+              },
+              {
+                id: 'bot-2',
+                name: 'builder',
+                agent: 'claude',
+                paused: false,
+                folderName: 'bot-builder',
+                worktreeId: 'folder:bot-2'
+              }
+            ],
+            settings: {
+              defaultBot: 'chief',
+              defaultMultiAgents: 'claude,codex',
+              multiLineStrategy: 'temp-branch',
+              autoRemoveCandidateWorktrees: true,
+              skillSyncTargets: 'agents,claude'
+            }
+          })
+      }
+    })
+
+    panel = await mount(panelModule, {
+      host,
+      persisted: {
+        plugin: {
+          activeTab: 'launcher',
+          mode: 'op'
+        }
+      }
+    })
+
+    // Auto-switched from 'op' to 'take' and op option is disabled
+    const radio = panel.find({ type: 'RadioGroup', label: '工作模式' })
+    assert.ok(radio)
+    assert.equal(radio.props.value, 'take')
+    const options = radio.props.options as Array<{ value: string; disabled?: boolean; description?: string }>
+    const opOption = options.find((o) => o.value === 'op')
+    assert.equal(opOption?.disabled, true)
+    assert.match(opOption?.description ?? '', /当前在 Bot 视图下已禁用/)
+
+    // Prefers the focused Bot ('builder') over defaultBot ('chief') when selectedBot was empty
+    const botSelect = panel.find({ type: 'Select', label: '目标 Bot' })
+    assert.equal(botSelect?.props.value, 'builder')
+
+    // Command preview reflects take mode, not op
+    const previewInBot = panel.find({ type: 'Code' })
+    assert.match(previewInBot?.text ?? '', /^\/work take /)
+
+    // Switching focus back to a project worktree re-enables 'op'
+    await panel.post('work.stateChanged', {
+      takeovers: makeBootstrap().takeovers,
+      skillTargets: [],
+      activeWorkspaceId: 'ws-main'
+    })
+
+    const radioInProject = panel.find({ type: 'RadioGroup', label: '工作模式' })
+    const optionsInProject = radioInProject?.props.options as Array<{ value: string; disabled?: boolean }>
+    assert.equal(optionsInProject.find((o) => o.value === 'op')?.disabled, false)
+
+    await panel.select({ label: '工作模式' }, 'op')
+    assert.equal(panel.find({ type: 'RadioGroup', label: '工作模式' })?.props.value, 'op')
+
+    // Moving focus back into a Bot takeover worktree via work.stateChanged auto-switches 'op' -> 'take'
+    await panel.post('work.stateChanged', {
+      takeovers: makeBootstrap().takeovers,
+      skillTargets: [],
+      activeWorkspaceId: 'repo-1::/work/demo-app-task-api'
+    })
+    assert.equal(panel.find({ type: 'RadioGroup', label: '工作模式' })?.props.value, 'take')
+
+    // Match 2: folder workspace path under /.orca/bots/ also counts as Bot context
+    assert.equal(
+      panelModule.isWorkspaceInBotContext(
+        'folder:custom-bot',
+        [],
+        [
+          {
+            id: 'folder:custom-bot',
+            kind: 'folder',
+            name: 'custom-bot',
+            project: 'Bots',
+            projectId: 'folder-workspace:bots',
+            path: 'C:\\Users\\example\\.orca\\bots\\custom-bot',
+            branch: null,
+            hostId: 'local'
+          }
+        ],
+        []
+      ),
+      'custom-bot'
+    )
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('renders Bot 创建锁定 badge on botOwnerLocked takeovers and shows warning feedback when stillBotOwned is true', async () => {
+    const lockedTakeover = {
+      worktreeId: 'repo-1::/work/demo-app-task-locked',
+      selector: 'id:repo-1::/work/demo-app-task-locked',
+      displayName: 'task-locked',
+      branch: 'task/locked',
+      path: '/work/demo-app-task-locked',
+      repoId: 'repo-1',
+      projectName: 'demo-app',
+      botName: 'chief',
+      botWorktreeId: 'folder:bot-1',
+      originParentWorktreeId: 'repo-1::/work/demo-app',
+      originParentLabel: 'demo-app / main',
+      childWorktreeIds: [],
+      kept: false,
+      source: 'discovered' as const,
+      recordedAt: null,
+      isMainWorktree: false,
+      isStale: false,
+      staleReason: null,
+      hasHostSidebarActivity: true,
+      linkedPrState: null,
+      botOwnerLocked: true
+    }
+
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () => makeBootstrap({ takeovers: [lockedTakeover] }),
+        'work.takeover.return': () => ({
+          ok: true,
+          returnedChildren: 0,
+          stillBotOwned: true,
+          message:
+            '已将工作区父节点归还到项目；请在左侧边栏右键「父级与子级 → 移至项目」脱离。'
+        })
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: 'Work Modes 视图' }, 'takeovers')
+
+    assert.ok(panel.find({ type: 'Card', label: 'task-locked' }))
+    assert.ok(panel.find({ type: 'Badge', text: 'Bot 创建锁定' }))
+    assert.equal(panel.find({ type: 'Badge', text: '待归还' }), null)
+    assert.ok(panel.find({ text: /父节点已归属项目，但因由 Bot 创建仍留在 Bot 侧栏/ }))
+
+    await panel.press({ role: 'button', text: '归还到项目' })
+    const feedback = panel.find({ type: 'Text', text: /父级与子级 → 移至项目/ })
+    assert.ok(feedback)
+    assert.equal(feedback.props.tone, 'warning')
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

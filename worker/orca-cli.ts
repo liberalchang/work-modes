@@ -390,6 +390,7 @@ export function discoverTakeoversFromWorktrees(
   storedMap: Readonly<Record<string, StoredTakeoverEntry>>
 ): TakeoverRecord[] {
   const botHomes = new Map<string, RawWorktreePsEntry>()
+  const botHomesByName = new Map<string, RawWorktreePsEntry>()
   const mainByRepoId = new Map<string, RawWorktreePsEntry>()
   const byWorktreeId = new Map<string, RawWorktreePsEntry>()
 
@@ -397,15 +398,37 @@ export function discoverTakeoversFromWorktrees(
     byWorktreeId.set(wt.worktreeId, wt)
     if (isBotHomeEntry(wt)) {
       botHomes.set(wt.worktreeId, wt)
+      const botKey = (wt.bot ?? wt.displayName).trim().toLowerCase()
+      if (botKey) {
+        botHomesByName.set(botKey, wt)
+      }
     }
     if (wt.isMainWorktree && wt.repoId) {
       mainByRepoId.set(wt.repoId, wt)
     }
   }
 
+  const resolveParentId = (wt: RawWorktreePsEntry): string | null =>
+    wt.parentWorktreeId ?? wt.parentSelector?.replace(/^id:/, '') ?? null
+
+  const getDirectBotHome = (wt: RawWorktreePsEntry): RawWorktreePsEntry | undefined => {
+    const directBotParent = wt.parentWorktreeId ? botHomes.get(wt.parentWorktreeId) : undefined
+    if (directBotParent) return directBotParent
+    return wt.parentSelector
+      ? botHomes.get(wt.parentSelector.replace(/^id:/, ''))
+      : undefined
+  }
+
+  const isBotOwnedWorktree = (wt: RawWorktreePsEntry): boolean => {
+    if (isBotHomeEntry(wt)) return false
+    if (wt.workspaceKind === 'folder-workspace') return false
+    if (getDirectBotHome(wt)) return true
+    return Boolean(wt.bot && wt.bot.trim().length > 0)
+  }
+
   const childrenByParent = new Map<string, Set<string>>()
   for (const wt of worktrees) {
-    const wtParentId = wt.parentWorktreeId ?? wt.parentSelector?.replace(/^id:/, '') ?? null
+    const wtParentId = resolveParentId(wt)
     if (wtParentId) {
       let set = childrenByParent.get(wtParentId)
       if (!set) {
@@ -427,24 +450,44 @@ export function discoverTakeoversFromWorktrees(
   const takeovers: TakeoverRecord[] = []
 
   for (const wt of worktrees) {
-    if (isBotHomeEntry(wt)) continue
-    if (wt.workspaceKind === 'folder-workspace') continue
+    if (!isBotOwnedWorktree(wt)) continue
 
-    const directBotParent = wt.parentWorktreeId ? botHomes.get(wt.parentWorktreeId) : undefined
-    const selectorBotParent = !directBotParent && wt.parentSelector
-      ? botHomes.get(wt.parentSelector.replace(/^id:/, ''))
-      : undefined
-    const botHome = directBotParent ?? selectorBotParent
-    if (!botHome) continue
+    // Tree-root rule: do not double-count nested Bot-owned children (e.g. ml/<slug>/* under task/<slug>)
+    const parentId = resolveParentId(wt)
+    const parentWt = parentId ? byWorktreeId.get(parentId) : undefined
+    if (parentWt && isBotOwnedWorktree(parentWt)) continue
 
+    const botHome = getDirectBotHome(wt)
     const stored = storedMap[wt.worktreeId]
     const defaultMain = wt.repoId ? mainByRepoId.get(wt.repoId) : undefined
     const inferredOriginParentId =
       defaultMain && defaultMain.worktreeId !== wt.worktreeId ? defaultMain.worktreeId : null
 
-    const originParentWorktreeId = stored
-      ? stored.originParentWorktreeId
-      : inferredOriginParentId
+    let botName: string
+    let botWorktreeId: string
+    let botOwnerLocked: boolean
+    let originParentWorktreeId: string | null
+
+    if (botHome) {
+      botName = botHome.bot || botHome.displayName || stored?.botName || 'Bot'
+      botWorktreeId = botHome.worktreeId
+      botOwnerLocked = false
+      originParentWorktreeId = stored
+        ? stored.originParentWorktreeId
+        : inferredOriginParentId
+    } else {
+      botName = wt.bot!.trim()
+      const matchedBotHome = botHomesByName.get(botName.toLowerCase())
+      botWorktreeId = matchedBotHome?.worktreeId ?? ''
+      botOwnerLocked = true
+      originParentWorktreeId = stored
+        ? stored.originParentWorktreeId
+        : wt.parentWorktreeId &&
+            byWorktreeId.has(wt.parentWorktreeId) &&
+            !botHomes.has(wt.parentWorktreeId)
+          ? wt.parentWorktreeId
+          : inferredOriginParentId
+    }
 
     let originParentLabel = 'Project top-level (--no-parent)'
     if (stored?.originParentLabel) {
@@ -483,8 +526,8 @@ export function discoverTakeoversFromWorktrees(
       path: wt.path,
       repoId: wt.repoId,
       projectName: wt.repo || stored?.projectName || 'Unknown project',
-      botName: botHome.bot || botHome.displayName || stored?.botName || 'Bot',
-      botWorktreeId: botHome.worktreeId,
+      botName,
+      botWorktreeId,
       originParentWorktreeId,
       originParentLabel,
       childWorktreeIds: childIds,
@@ -495,7 +538,8 @@ export function discoverTakeoversFromWorktrees(
       isStale,
       staleReason,
       hasHostSidebarActivity: wt.hasHostSidebarActivity,
-      linkedPrState: wt.linkedPrState
+      linkedPrState: wt.linkedPrState,
+      botOwnerLocked
     })
   }
 

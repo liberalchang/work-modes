@@ -143,7 +143,31 @@ const ACTIVE_TAKEOVERS_BOOTSTRAP: BootstrapState = {
       isStale: false,
       staleReason: null,
       hasHostSidebarActivity: true,
-      linkedPrState: 'OPEN'
+      linkedPrState: 'OPEN',
+      botOwnerLocked: false
+    },
+    {
+      worktreeId: 'repo-1::/work/demo-app-task-bot-locked',
+      selector: 'id:repo-1::/work/demo-app-task-bot-locked',
+      displayName: 'task-bot-locked',
+      branch: 'task/bot-locked',
+      path: '/work/demo-app-task-bot-locked',
+      repoId: 'repo-1',
+      projectName: 'demo-app',
+      botName: 'chief',
+      botWorktreeId: 'folder:bot-1',
+      originParentWorktreeId: 'repo-1::/work/demo-app',
+      originParentLabel: 'demo-app / main',
+      childWorktreeIds: [],
+      kept: false,
+      source: 'discovered',
+      recordedAt: null,
+      isMainWorktree: false,
+      isStale: false,
+      staleReason: null,
+      hasHostSidebarActivity: true,
+      linkedPrState: null,
+      botOwnerLocked: true
     },
     {
       worktreeId: 'repo-1::/work/demo-app-pr12-merged',
@@ -170,6 +194,46 @@ const ACTIVE_TAKEOVERS_BOOTSTRAP: BootstrapState = {
   ]
 }
 
+const BOT_FOCUSED_BOOTSTRAP: BootstrapState = {
+  ...POPULATED_BOOTSTRAP,
+  activeWorkspaceId: 'folder:bot-chief',
+  bots: [
+    {
+      id: 'bot-1',
+      name: 'chief',
+      agent: 'codex',
+      paused: false,
+      folderName: 'bot-chief',
+      worktreeId: 'folder:bot-chief'
+    }
+  ],
+  takeovers: [
+    {
+      worktreeId: 'repo-1::/work/demo-app-task-bot-locked',
+      selector: 'id:repo-1::/work/demo-app-task-bot-locked',
+      displayName: 'task-bot-locked',
+      branch: 'task/bot-locked',
+      path: '/work/demo-app-task-bot-locked',
+      repoId: 'repo-1',
+      projectName: 'demo-app',
+      botName: 'chief',
+      botWorktreeId: 'folder:bot-chief',
+      originParentWorktreeId: 'repo-1::/work/demo-app',
+      originParentLabel: 'demo-app / main',
+      childWorktreeIds: [],
+      kept: false,
+      source: 'discovered',
+      recordedAt: null,
+      isMainWorktree: false,
+      isStale: false,
+      staleReason: null,
+      hasHostSidebarActivity: true,
+      linkedPrState: null,
+      botOwnerLocked: true
+    }
+  ]
+}
+
 export default defineCheck({
   empty: {
     requests: {
@@ -179,6 +243,17 @@ export default defineCheck({
   populated: {
     requests: {
       'work.bootstrap': POPULATED_BOOTSTRAP
+    }
+  },
+  botFocused: {
+    persisted: {
+      plugin: {
+        activeTab: 'launcher',
+        mode: 'op'
+      }
+    },
+    requests: {
+      'work.bootstrap': BOT_FOCUSED_BOOTSTRAP
     }
   },
   takeMultiLine: {

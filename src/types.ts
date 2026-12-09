@@ -66,6 +66,7 @@ export type TakeoverRecord = {
   staleReason?: string | null
   hasHostSidebarActivity?: boolean
   linkedPrState?: string | null
+  botOwnerLocked?: boolean
 }
 
 export type SkillSyncStatusKind = 'installed' | 'outdated' | 'missing'
