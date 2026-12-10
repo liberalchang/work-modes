@@ -27,6 +27,8 @@ orca worktree ps --json
 orca worktree list --repo id:<repoId> --json
 
 # Create an Operator-mode worktree parented to the project's main worktree
+# IMPORTANT: Run this from a Project session or the plugin worker (NOT inside a Bot session),
+# so Orca leaves `botOwner: null` and keeps the worktree & dispatched worker under the Project sidebar.
 orca worktree create \
   --repo id:<repoId> \
   --name <slug> \
@@ -37,12 +39,8 @@ orca worktree create \
 
 # Post-create lineage check for Operator (`op`) mode:
 # Run `orca worktree ps --json` immediately after creating `task/<slug>` (or any candidate worktree)
-# and confirm `parent.selector` equals `id:<repoId>::<masterPath>` (NEVER a Bot `folder:<uuid>`).
-# If any worktree accidentally got parented under a Bot, immediately reparent it back to the Project master:
-orca worktree set \
-  --worktree <selector> \
-  --parent-worktree "id:<repoId>::<masterPath>" \
-  --json
+# and confirm `bot` is null AND `parent.selector` equals `id:<repoId>::<masterPath>` (NEVER a Bot `folder:<uuid>`).
+# Then hand off the pre-created selector(s) to the Bot so the Bot only calls `worker-start --worktree <selector>`.
 
 # Create a Takeover-mode worktree parented under the current Bot
 orca worktree create \
@@ -142,7 +140,7 @@ Multiline task briefs, quotes, backticks, and `$` signs frequently break when pa
 
 | Scenario | Correct Flag | Pitfall to Avoid |
 | --- | --- | --- |
-| Operator (`op`) task worktree created by a Bot | `--parent-worktree "id:<repoId>::<masterPath>"` + post-create `orca worktree ps --json` check | Do NOT pass `--parent-worktree current` or `worker-start --worktree new-child` — both parent under the Bot! Immediately verify `parent.selector === "id:<repoId>::<masterPath>"` (never `folder:<uuid>`), and if mis-parented under a Bot, run `orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>"`. |
+| Operator (`op`) task worktree | Pre-create from **Project session** or **plugin worker** with `--parent-worktree "id:<repoId>::<masterPath>"`, verify `bot: null`, then let Bot call `worker-start --worktree <selector>` | Do NOT run `orca worktree create` or `worker-start --worktree new-child` from inside a Bot session — Orca stamps `botOwner: { how: "created" }` which overrides `parentWorktreeId` in the sidebar and cannot be stripped by `worktree set`. |
 | Takeover (`take`) task worktree created by a Bot | `--parent-worktree current` (or `folder:<botFolderId>`) | Always record `originParentWorktreeId` before reparenting so `/work-return` (`/work return`) restores exact lineage. |
 | Multi-line candidate worktree (`ml/<slug>/*`) | `--parent-worktree "id:<repoId>::<taskPath>"` | Never parent candidates directly under the Bot if `task/<slug>` exists; parenting under `task/<slug>` keeps cascade return clean. |
 | Returning `--master` or previously unparented worktree | `--no-parent` | Passing an empty `--parent-worktree ""` fails validation; use `--no-parent`. |
@@ -173,6 +171,10 @@ Both the Pure Relay (`/work` run inside a Project Agent session) and the `work-m
 - Master worktree: id:<repoId>::<masterPath>
 - Source worktree: id:<repoId>::<sourcePath> (branch: main)
 - Base SHA: <40-char-sha-or-HEAD>
+- Pre-created task worktree: id:<repoId>::<taskPath> (branch: task/<slug>, owner: project / botOwner=null)   # included for Git `op` mode
+- Pre-created candidate worktrees (owner: project / botOwner=null):                                         # included for Git `op --multi`
+  - <slug> · claude-1: id:<repoId>::<cand1Path> (branch: ml/<slug>/claude-1)
+  - <slug> · codex-2: id:<repoId>::<cand2Path> (branch: ml/<slug>/codex-2)
 
 ## Requirement
 <verbatim user requirement>

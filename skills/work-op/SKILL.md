@@ -11,8 +11,10 @@ This is a thin shortcut entry for `/work op`. **Single source of truth**: read a
 
 ## Invocation & Behavior
 - Equivalent syntax: `/work op [project] <requirement> [--multi] [--agents a,b] [--pool]`.
-- **Dual-Entry**:
-  - From a **Project worktree**: act as a pure relay (`orca orchestration send --type handoff --body-file <tmp>`), reply in one line, and stop immediately.
-  - From a **Bot session**: select/confirm project (guarding non-Git `folder` projects), then create or reuse `task/<slug>` explicitly parented to the project main worktree (`--parent-worktree "id:<repoId>::<masterPath>"`).
-- **Mandatory Lineage Guardrail & `botOwner` Boundary**: immediately after creating `task/<slug>` (or any candidate worktree), run `orca worktree ps --json` and verify `parent.selector` equals the project main worktree (NEVER a Bot `folder:<uuid>`). Never call `orca orchestration worker-start --worktree new-child` directly from a Bot session in `op` mode; if mis-parented, reparent immediately via `orca worktree set`. Note that any worktree newly created via `orca worktree create` from inside a Bot session carries `botOwner: { how: "created" }` which CLI `worktree set` does not strip; for true project-sidebar Operator mode, initiate from a Project worktree (or detach via sidebar right-click `父级与子级 → 移至项目`).
+- **Dual-Entry (Project Pre-Create + Bot Orchestrate)**:
+  - From a **Git Project worktree**: first pre-create (or reuse an existing non-Bot-owned) `task/<slug>` right inside the Project session (`--parent-worktree "id:<repoId>::<masterPath>"`) — plus `ml/<slug>/<agent>-<n>` candidate worktrees when `--multi` (non-`--pool`) — verify `bot: null` via `orca worktree ps --json`, send the structured handoff containing the pre-created selector(s) to the target Bot (`orca orchestration send --type handoff --body-file <tmp>`), reply in one line, and stop immediately.
+  - From a **Bot session**:
+    - If receiving a `[Work Modes Dispatch]` with `Pre-created task worktree` (and optional `Pre-created candidate worktrees`), **NEVER call `orca worktree create` or `worker-start --worktree new-child`**; dispatch workers directly into the pre-created project selector(s) with `orca orchestration worker-start --worktree <selector> --agent <agent> --spec-file <tmp>` (omitting `--repo`).
+    - If invoked directly in a Bot session without a pre-created project worktree, warn the user that creating worktrees from inside a Bot stamps `botOwner: { how: "created" }` (placing it under the Bot sidebar) and recommend starting `/work-op` from the Project chat or Work Modes plugin panel (or switching to `take`).
+- **Mandatory Lineage Guardrail**: verify via `orca worktree ps --json` that every `op` worktree has `bot: null` and `parent.selector` under the Project tree (NEVER a Bot `folder:<uuid>`).
 - CLI & handoff details: `../work/references/commands-and-cli.md`.

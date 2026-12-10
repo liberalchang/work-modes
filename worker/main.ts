@@ -8,6 +8,7 @@ import type {
   LaunchPayload,
   LaunchResult,
   MultiLineStrategy,
+  PreparedWorktreeInfo,
   ProjectSummary,
   SkillSyncTargetStatus,
   TakeoverRecord,
@@ -19,6 +20,8 @@ import {
   discoverTakeoversFromWorktrees,
   enrichBotsWithHomes,
   formatWorktreeSelector,
+  isBotHomeEntry,
+  resolveGitHeadSha,
   type CliRunner,
   type OrcaCliClient,
   type RawWorktreePsEntry,
@@ -33,6 +36,7 @@ export type WorkerDeps = {
   cli?: OrcaCliClient
   cliRunner?: CliRunner
   skillSync?: SkillSyncService
+  resolveHeadSha?: (repoPath: string) => Promise<string | null>
 }
 
 function normalizePath(p: string): string {
@@ -154,6 +158,7 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
 } {
   const cli: OrcaCliClient = deps.cli ?? createOrcaCliClient(deps.cliRunner)
   const skillSync: SkillSyncService = deps.skillSync ?? createSkillSyncService()
+  const resolveHeadSha = deps.resolveHeadSha ?? resolveGitHeadSha
 
   let lastActiveWorkspaceId: string | null = null
 
@@ -474,14 +479,17 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     let masterWorkspace: WorkspaceSummary | null = null
     let sourceWorkspace: WorkspaceSummary | null = null
     let existingWorkspace: WorkspaceSummary | null = null
+    let rawWorktrees: RawWorktreePsEntry[] = []
+    let rawMaster: RawWorktreePsEntry | null = null
 
     if (normalizedInput.mode !== 'quick') {
-      const [projectsRes, workspacesRes, contextRes, rawWorktrees] = await Promise.all([
+      const [projectsRes, workspacesRes, contextRes, fetchedWorktrees] = await Promise.all([
         orca.host.call('project.list').catch(() => ({ projects: [], truncated: false })),
         orca.host.call('workspace.list').catch(() => ({ workspaces: [], truncated: false })),
         orca.host.call('workspace.readContext').catch(() => null),
         cli.listWorktrees().catch(() => [] as RawWorktreePsEntry[])
       ])
+      rawWorktrees = fetchedWorktrees
 
       project =
         projectsRes.projects.find(
@@ -526,6 +534,22 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         masterWorkspace =
           mappedWorkspaces.find((w) => w.projectId === project!.id && w.isMainWorktree) ??
           mappedWorkspaces.find((w) => w.projectId === project!.id) ??
+          null
+        rawMaster =
+          (masterWorkspace?.path ? rawByNormPath.get(normalizePath(masterWorkspace.path)) : undefined) ??
+          rawWorktrees.find(
+            (r) =>
+              r.workspaceKind === 'git' &&
+              r.isMainWorktree &&
+              (r.repoId === project!.id ||
+                (project!.path && normalizePath(r.path) === normalizePath(project!.path)))
+          ) ??
+          rawWorktrees.find(
+            (r) =>
+              r.workspaceKind === 'git' &&
+              r.isMainWorktree &&
+              r.repo.toLowerCase() === project!.name.toLowerCase()
+          ) ??
           null
       }
 
@@ -600,13 +624,161 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       }
     }
 
-    const subject = `[Work Modes/${normalizedInput.mode}${normalizedInput.multiLine ? '+multi' : ''}] ${slugifyTask(requirement)}`
+    const slug = slugifyTask(requirement)
+    let baseSha: string | null = null
+    let preparedTaskWorktree: PreparedWorktreeInfo | null = null
+    const preparedCandidates: PreparedWorktreeInfo[] = []
+
+    // In Operator (`op`) mode for Git projects, pre-create project-owned worktree(s) outside any Bot session
+    // so Orca leaves `botOwner: null` and keeps the worktree & dispatched worker under the Project sidebar tree.
+    if (normalizedInput.mode === 'op' && project && project.kind === 'git') {
+      const cliRepoId = rawMaster?.repoId ?? masterWorkspace?.projectId ?? project.id
+      const masterSelector =
+        rawMaster?.selector ??
+        masterWorkspace?.selector ??
+        (masterWorkspace ? formatWorktreeSelector(masterWorkspace.id) : null)
+      const masterPath = rawMaster?.path ?? masterWorkspace?.path ?? project.path
+
+      if (!cliRepoId || !masterSelector) {
+        return {
+          ok: false,
+          command,
+          dispatchTarget,
+          message:
+            '未解析到项目主工作区，无法在项目侧预创建 Operator 工作树（为避免由 Bot 创建触发 botOwner 锁定，已中止派发）。'
+        }
+      }
+
+      baseSha = masterPath ? await resolveHeadSha(masterPath) : null
+
+      const botHomeIds = new Set(
+        rawWorktrees.filter((r) => isBotHomeEntry(r)).map((r) => r.worktreeId)
+      )
+      const isProjectOwned = (w: RawWorktreePsEntry): boolean => {
+        if (isBotHomeEntry(w)) return false
+        if (w.bot && w.bot.trim().length > 0) return false
+        const parentId = w.parentWorktreeId ?? w.parentSelector?.replace(/^id:/, '') ?? null
+        if (parentId && botHomeIds.has(parentId)) return false
+        return true
+      }
+
+      const taskBranch = `task/${slug}`
+      try {
+        const existingTask = rawWorktrees.find(
+          (w) =>
+            w.workspaceKind === 'git' &&
+            w.repoId === cliRepoId &&
+            w.branch === taskBranch &&
+            isProjectOwned(w)
+        )
+        if (existingTask) {
+          preparedTaskWorktree = {
+            worktreeId: existingTask.worktreeId,
+            selector: formatWorktreeSelector(existingTask.worktreeId),
+            branch: existingTask.branch || taskBranch,
+            path: existingTask.path,
+            name: existingTask.displayName || slug,
+            reused: true
+          }
+        } else {
+          const createdTask = await cli.createWorktree({
+            repoId: cliRepoId,
+            name: slug,
+            branch: taskBranch,
+            baseBranch: baseSha,
+            parentWorktreeSelector: masterSelector
+          })
+          if (createdTask.bot) {
+            return {
+              ok: false,
+              command,
+              dispatchTarget,
+              message: `项目侧创建工作树 ${createdTask.branch || taskBranch} 时意外带有 botOwner（${createdTask.bot}），已中止派发。`
+            }
+          }
+          preparedTaskWorktree = {
+            worktreeId: createdTask.worktreeId,
+            selector: createdTask.selector,
+            branch: createdTask.branch || taskBranch,
+            path: createdTask.path,
+            name: createdTask.displayName || slug,
+            reused: false
+          }
+        }
+
+        if (normalizedInput.multiLine && normalizedInput.strategy !== 'pool') {
+          const candidateAgents = agents.length > 0 ? agents : ['claude', 'codex']
+          for (let i = 0; i < candidateAgents.length; i += 1) {
+            const agentId = candidateAgents[i]
+            const idx = i + 1
+            const candidateBranch = `ml/${slug}/${agentId}-${idx}`
+            const candidateName = `${slug} · ${agentId}-${idx}`
+            const existingCand = rawWorktrees.find(
+              (w) =>
+                w.workspaceKind === 'git' &&
+                w.repoId === cliRepoId &&
+                w.branch === candidateBranch &&
+                isProjectOwned(w)
+            )
+            if (existingCand) {
+              preparedCandidates.push({
+                worktreeId: existingCand.worktreeId,
+                selector: formatWorktreeSelector(existingCand.worktreeId),
+                branch: existingCand.branch || candidateBranch,
+                path: existingCand.path,
+                name: existingCand.displayName || candidateName,
+                agent: agentId,
+                reused: true
+              })
+            } else {
+              const createdCand = await cli.createWorktree({
+                repoId: cliRepoId,
+                name: candidateName,
+                branch: candidateBranch,
+                baseBranch: baseSha,
+                parentWorktreeSelector: preparedTaskWorktree.selector
+              })
+              if (createdCand.bot) {
+                return {
+                  ok: false,
+                  command,
+                  dispatchTarget,
+                  message: `项目侧创建多线候选工作树 ${candidateBranch} 时意外带有 botOwner（${createdCand.bot}），已中止派发。`
+                }
+              }
+              preparedCandidates.push({
+                worktreeId: createdCand.worktreeId,
+                selector: createdCand.selector,
+                branch: createdCand.branch || candidateBranch,
+                path: createdCand.path,
+                name: createdCand.displayName || candidateName,
+                agent: agentId,
+                reused: false
+              })
+            }
+          }
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        return {
+          ok: false,
+          command,
+          dispatchTarget,
+          message: `项目侧创建 Operator 工作树失败（为避免由 Bot 创建触发 botOwner 锁定，已中止派发）：${detail}`
+        }
+      }
+    }
+
+    const subject = `[Work Modes/${normalizedInput.mode}${normalizedInput.multiLine ? '+multi' : ''}] ${slug}`
     const body = buildHandoffBody({
       ...normalizedInput,
       project,
       masterWorkspace,
       sourceWorkspace,
-      existingWorkspace
+      existingWorkspace,
+      baseSha,
+      preparedTaskWorktree,
+      preparedCandidates
     })
 
     await cli.sendHandoff({
@@ -658,19 +830,34 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
       await writeStoredTakeovers(storedMap)
     }
 
+    if (preparedTaskWorktree) {
+      await refreshState({ queryCli: true, broadcast: true }).catch(() => undefined)
+    }
+
     await orca.host
       .call('notifications.show', {
         title: 'Work Modes Dispatched',
-        body: `Sent ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} task to ${targetBot}`
+        body: preparedTaskWorktree
+          ? `Prepared ${preparedTaskWorktree.branch} under project and dispatched ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} task to ${targetBot}`
+          : `Sent ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} task to ${targetBot}`
       })
       .catch(() => undefined)
+
+    const preparedMessage = preparedTaskWorktree
+      ? preparedCandidates.length > 0
+        ? `已在项目侧${preparedTaskWorktree.reused ? '复用' : '创建'} ${preparedTaskWorktree.branch} 及 ${preparedCandidates.length} 个候选工作树（无 botOwner），并按 op --multi 模式派发给 ${targetBot}。`
+        : `已在项目侧${preparedTaskWorktree.reused ? '复用' : '创建'} ${preparedTaskWorktree.branch}（无 botOwner），并按 op 模式派发给 ${targetBot}。`
+      : `已按 ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} 模式派发给 ${targetBot}。`
 
     return {
       ok: true,
       command,
       dispatchTarget,
       targetBot,
-      message: `已按 ${normalizedInput.mode}${normalizedInput.multiLine ? ' --multi' : ''} 模式派发给 ${targetBot}。`
+      taskWorktreeId: preparedTaskWorktree?.worktreeId ?? null,
+      taskWorktreeSelector: preparedTaskWorktree?.selector ?? null,
+      preparedCandidates: preparedCandidates.length > 0 ? preparedCandidates : undefined,
+      message: preparedMessage
     }
   })
 

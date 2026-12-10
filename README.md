@@ -2,7 +2,7 @@
 
 ![Work Modes Cover](assets/cover.png)
 
-[![Version](https://img.shields.io/badge/version-v0.1.5-6366f1?style=flat-square)](orca-plugin.json)
+[![Version](https://img.shields.io/badge/version-v0.1.6-6366f1?style=flat-square)](orca-plugin.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
 [![Install Guide](https://img.shields.io/badge/guide-INSTALL.md-38bdf8?style=flat-square)](INSTALL.md)
 [![Bundled Skills](https://img.shields.io/badge/skills-5%20%2Fwork*%20commands-a78bfa?style=flat-square)](skills/work/SKILL.md)
@@ -10,7 +10,7 @@
 **Work Modes** 将 Orca 的多工作区与多 Agent 协作收束为一套直观的 **3 归属模式 × 2 执行模式** 体系，由三部分组成：
 
 1. **Orca 侧边栏插件（`Work Modes`）**：可视化切换工作模式、实时预览 `/work` 命令、集中追踪暂挂在 Bot 下的移交工作区并一键归还，同时提供首次使用一键初始化横幅与分层技能同步。
-2. **内置 5 命令 `/work*` 快捷技能套件（`skills/work/` + 4 个薄包装快捷子技能）**：零硬编码、通用于任意 Bot 与任意 Git / Folder 项目，支持 **项目会话纯传话筒** 与 **Bot 会话直接编排** 双入口。输入 `/work` 即可在 Orca `/` 菜单中同时补全全部 5 个命令：
+2. **内置 5 命令 `/work*` 快捷技能套件（`skills/work/` + 4 个薄包装快捷子技能）**：零硬编码、通用于任意 Bot 与任意 Git / Folder 项目，支持 **项目会话入口**（`op` 模式项目侧预建工作树后转交、`take`/`quick` 纯传话筒）与 **Bot 会话编排** 双入口。输入 `/work` 即可在 Orca `/` 菜单中同时补全全部 5 个命令：
    - `/work` — 统一总入口与快捷直办（[`skills/work/SKILL.md`](skills/work/SKILL.md)）
    - `/work-op` — 操作员模式快捷入口（[`skills/work-op/SKILL.md`](skills/work-op/SKILL.md)）
    - `/work-take` — 移交模式快捷入口（[`skills/work-take/SKILL.md`](skills/work-take/SKILL.md)）
@@ -68,7 +68,7 @@ orca plugin install liberalchang/work-modes --approve <fingerprint> --json
 | 模式 | 快捷命令（`/` 菜单直选） | 完整等价命令 | 工作区归属 | 适用场景 |
 | --- | --- | --- | --- | --- |
 | **快捷直办 (`quick`)** | `/work quick <任务>`（或 `/work` 向导） | `/work quick <任务>` | Bot 自身工作区 | 文档撰写、调研分析、会议纪要等非代码仓任务（严禁将代码仓放入 Bot 目录） |
-| **操作员 (`op`)** | `/work-op [项目] <需求>` | `/work op [项目] <需求>` | 项目侧栏树（父节点为项目主工作区） | Bot 统筹编排，代码工作区始终留在项目侧栏 |
+| **操作员 (`op`)** | `/work-op [@Bot] [项目] <需求>` | `/work op [项目] <需求>` | 项目侧栏树（项目/插件侧预建，`botOwner: null`） | Bot 只负责远程统筹调度，任务工作树与执行会话始终留在项目侧栏下 |
 | **移交 (`take`)** | `/work-take [项目] <需求>` | `/work take [项目] <需求>` | 暂挂 Bot 侧栏树下，记录 `originParentWorktreeId` | 希望在 Bot 侧栏直接查看代码文件；默认新建 `task/<slug>` 不动项目主分支，完成后支持一键归还 |
 | **多线开发 (`--multi`)** | `/work-multi [项目] <需求> [--agents a,b]` | `/work op\|take [项目] <需求> --multi [--agents a,b] [--pool]` | 可叠加到 `op`（默认）或 `take` | 多个 Agent 基于同一 `base_sha` 平行实现，对比 `git diff` 与测试结果后择优合入 `task/<slug>` |
 | **归还工作区 (`return`)** | `/work-return [工作区]` | `/work return [工作区]` | 恢复原项目父节点 | 将 Bot 下移交工作区及关联 `ml/*` 候选子工作区安全迁回原项目（不删除文件或分支） |
@@ -170,18 +170,21 @@ sequenceDiagram
 
 - **执行流**：Bot 直接在自身工作区完成资料调研与对比表撰写，无需创建任何 Git worktree，也不污染项目仓库目录。
 
-### 示例 2：`op` 操作员模式（项目会话纯传话筒 → 项目树下开发）
+### 示例 2：`op` 操作员模式（项目侧预建工作树 → Bot 远程调度，执行会话留在项目下）
 
-在任意项目 Agent 会话中输入：
+在任意项目 Agent 会话中输入（可直接 `@Bot` 指定调度者，例如 `@长官`）：
 
 ```text
+/work-op @长官 "为登录接口增加限流中间件"
+# 或完整写法：
 /work op "为登录接口增加限流中间件"
 ```
 
 - **执行流**：
-  1. 项目会话自动采集当前 `repoId`、`worktreeId`、`branch`、`base_sha`，通过临时 `--body-file` 打包 `handoff` 发给目标 Bot，随后仅输出一行：`已按 op 转交给 <bot>，后续请在 <bot> 会话查看。` 并立即停止；
-  2. 目标 Bot 收到后在 **项目主工作区下** 显式创建 `task/login-rate-limit`（严格指定 `--parent-worktree`，创建后立即执行 `orca worktree ps --json` 校验 `parent.selector` 等于项目主工作区、绝不误挂到 Bot `folder:<uuid>`，若误挂则立即 `orca worktree set` 纠偏）；
-  3. 开发与验证全程在项目侧栏树下完成，代码归属清晰。
+  1. **项目侧 / 插件侧预建树**：当前项目会话（或 Work Modes 插件后台 Worker，均位于非 Bot 上下文）锁定 `base_sha`，先在项目主工作区下创建或复用 `task/login-rate-limit`（`--multi` 非 `--pool` 时一并预建 `ml/<slug>/*` 候选工作树），并通过 `orca worktree ps --json` 确认 `bot` / `botOwner` 为 `null`；
+  2. **携带预建工作树转交 Bot**：通过临时 `--body-file` 将包含 `Pre-created task worktree`（及候选工作树列表）的 `handoff` 发给目标 Bot，随后仅输出一行确认并立即停止；
+  3. **Bot 仅编排不建树**：目标 Bot 收到后**禁止调用 `orca worktree create` 或 `worker-start --worktree new-child`**，直接对预建好的项目工作树执行 `orca orchestration worker-start --worktree <selector>`（省略 `--repo`）；
+  4. **清晰分工**：目标 Bot 负责统筹调度、追踪卡点与汇总交付，而代码工作树与实际干活的 worker 会话始终留在项目侧栏树下（`botOwner: null`），不会跑到 Bot 下面。
 
 ### 示例 3：`take` 移交模式 + 一键归还（支持新建或接管已有分支）
 
@@ -259,10 +262,11 @@ Orca 将项目分为 **Git 仓库（`git`）** 与 **普通文件夹（`folder`�
 - **界面操作**：打开 **Work Modes → 技能** 页签，找到对应 `~/.orca/bots/<botFolder>/skills (work* 5 技能)` 行，直接点击该行右侧的 **同步** 按钮；
 - **命令行操作**：执行 `node "<plugin-dir>/scripts/install-skill.mjs" --target bot:<botFolder>`。
 
-### 4. 为什么在 Bot 视图下操作员模式（`op`）会自动禁用，以及部分归还后会提示右键「父级与子级 → 移至项目」？
-这是 Orca 的底层 `botOwner` 边界：任何在 Bot 会话中通过 `orca worktree create` 新建的工作树都会携带 `botOwner: { how: "created" }`，而 CLI 的 `orca worktree set --parent-worktree` 仅恢复 `parentWorktreeId`，不会剥离该 `botOwner` 标记。因此：
-- 在 **Bot 视图** 中，面板会自动禁用 `操作员 (op)` 并切换到 `移交 (take)`，真正需要代码工作树留在项目侧栏树的 `op` 任务请切换到**项目工作区**后发起；
-- 对 Bot 创建的工作树执行 `/work-return` 或点击 **归还到项目** 时，插件会先恢复项目父节点关系并复查状态，若仍存在 `botOwner` 则标注 `Bot 创建锁定` 并提示在左侧边栏右键 **「父级与子级 → 移至项目」** 完成最终脱离（或在合入后直接删除该工作树）。
+### 4. 为什么在 Bot 视图下操作员模式（`op`）会自动禁用，以及 `op` 为什么要在项目侧/插件侧预建工作树？
+这是 Orca 的底层 `botOwner` 边界：任何在 **Bot 会话中** 通过 `orca worktree create` 新建的工作树都会携带 `botOwner: { how: "created" }`，且侧边栏按 `botOwner` 优先于 `parentWorktreeId` 归属显示，CLI 的 `orca worktree set --parent-worktree` 也不会剥离该标记。因此：
+- **`op` 模式采用「项目/插件侧预建 + Bot 只调度」**：从项目会话调用 `/work-op` 或从 Work Modes 面板发起 `op` 时，会先在非 Bot 上下文中创建 `task/<slug>`（`botOwner: null`），再把现成选择器交给 Bot 用 `worker-start --worktree <selector>` 拉起执行会话，确保工作树与执行会话都留在项目侧栏树下；
+- **在 Bot 视图中**，面板仍会自动禁用 `操作员 (op)` 并切换到 `移交 (take)`，防止在 Bot 会话内误建带 `botOwner` 的工作树；
+- 对已由 Bot 创建的 `take` 工作树执行 `/work-return` 或点击 **归还到项目** 时，插件会先恢复项目父节点关系并复查状态，若仍存在 `botOwner` 则标注 `Bot 创建锁定` 并提示在左侧边栏右键 **「父级与子级 → 移至项目」** 完成最终脱离（或在合入后直接删除该工作树）。
 
 ### 5. 如何本地开发、校验与测试本插件？
 

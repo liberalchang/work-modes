@@ -546,15 +546,87 @@ export function discoverTakeoversFromWorktrees(
   return takeovers
 }
 
+export type CreatedWorktreeResult = {
+  worktreeId: string
+  selector: string
+  path: string
+  branch: string
+  displayName: string
+  bot: string | null
+}
+
 export type OrcaCliClient = {
   listBots(): Promise<BotSummary[]>
   listInstalledAgents(): Promise<AgentSummary[]>
   listWorktrees(): Promise<RawWorktreePsEntry[]>
+  createWorktree(params: {
+    repoId: string
+    name: string
+    branch: string
+    parentWorktreeSelector: string
+    baseBranch?: string | null
+  }): Promise<CreatedWorktreeResult>
   sendHandoff(params: { toBot: string; subject: string; body: string }): Promise<CliResult>
   reparentWorktree(params: {
     worktreeSelector: string
     parentWorktreeSelector: string | null
   }): Promise<CliResult>
+}
+
+export function parseCreatedWorktree(stdout: string): CreatedWorktreeResult | null {
+  const parsed = tryParseJson(stdout)
+  if (!parsed || typeof parsed !== 'object') return null
+
+  const root = parsed as Record<string, unknown>
+  const result = (root.result && typeof root.result === 'object'
+    ? (root.result as Record<string, unknown>)
+    : root)
+  const rawWt =
+    result.worktree && typeof result.worktree === 'object'
+      ? (result.worktree as Record<string, unknown>)
+      : null
+  if (!rawWt) return null
+
+  const worktreeId = asString(rawWt.id, asString(rawWt.worktreeId)).trim()
+  if (!worktreeId) return null
+
+  const gitObj =
+    rawWt.git && typeof rawWt.git === 'object' ? (rawWt.git as Record<string, unknown>) : null
+  const botOwnerObj =
+    rawWt.botOwner && typeof rawWt.botOwner === 'object'
+      ? (rawWt.botOwner as Record<string, unknown>)
+      : null
+  const bot = asNullableString(rawWt.bot) ?? (botOwnerObj ? asString(botOwnerObj.botId, 'bot') : null)
+
+  return {
+    worktreeId,
+    selector: formatWorktreeSelector(worktreeId),
+    path: asString(rawWt.path, asString(gitObj?.path)),
+    branch: stripRefsHeads(rawWt.branch ?? gitObj?.branch),
+    displayName: asString(rawWt.displayName, worktreeId),
+    bot
+  }
+}
+
+export function resolveGitHeadSha(repoPath: string): Promise<string | null> {
+  if (!repoPath || !fsExistsSync(repoPath)) {
+    return Promise.resolve(null)
+  }
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-C', repoPath, 'rev-parse', 'HEAD'],
+      { windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout) => {
+        if (err) {
+          resolve(null)
+          return
+        }
+        const sha = String(stdout ?? '').trim()
+        resolve(/^[0-9a-f]{7,40}$/i.test(sha) ? sha : null)
+      }
+    )
+  })
 }
 
 export function createOrcaCliClient(runner: CliRunner = createDefaultCliRunner()): OrcaCliClient {
@@ -581,6 +653,42 @@ export function createOrcaCliClient(runner: CliRunner = createDefaultCliRunner()
         throw new Error(res.stderr.trim() || `orca worktree ps failed (exit ${res.exitCode})`)
       }
       return parseWorktreePs(res.stdout)
+    },
+
+    async createWorktree({
+      repoId,
+      name,
+      branch,
+      parentWorktreeSelector,
+      baseBranch
+    }): Promise<CreatedWorktreeResult> {
+      const repoSelector = repoId.startsWith('id:') ? repoId : `id:${repoId}`
+      const args = [
+        'worktree',
+        'create',
+        '--repo',
+        repoSelector,
+        '--name',
+        name,
+        '--branch',
+        branch
+      ]
+      if (baseBranch && baseBranch.trim().length > 0) {
+        args.push('--base-branch', baseBranch.trim())
+      }
+      args.push('--parent-worktree', parentWorktreeSelector, '--json')
+
+      const res = await runner(args)
+      if (res.exitCode !== 0) {
+        throw new Error(
+          res.stderr.trim() || res.stdout.trim() || `orca worktree create failed (exit ${res.exitCode})`
+        )
+      }
+      const created = parseCreatedWorktree(res.stdout)
+      if (!created) {
+        throw new Error(`orca worktree create returned unexpected output: ${res.stdout.trim() || '(empty)'}`)
+      }
+      return created
     },
 
     async sendHandoff({ toBot, subject, body }): Promise<CliResult> {

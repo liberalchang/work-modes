@@ -163,4 +163,89 @@ describe('command-builder', () => {
     assert.match(opBody, /folder:<uuid>/)
     assert.match(opBody, /orca worktree set --worktree <selector> --parent-worktree "id:repo-1::\/work\/demo-app"/)
   })
+
+  test('buildHandoffBody includes pre-created project worktrees and forbids Bot worktree creation in op mode', () => {
+    const singleOpBody = buildHandoffBody({
+      mode: 'op',
+      requirement: 'Fix calibration X',
+      projectName: 'MooeTool',
+      baseSha: '2b2e9a0ccdef56d1e0d16d2c31eda2fe7c7355b9',
+      masterWorkspace: {
+        id: 'repo-m::/work/MooeTool',
+        kind: 'worktree',
+        name: 'main',
+        project: 'MooeTool',
+        projectId: 'repo-m',
+        path: '/work/MooeTool',
+        branch: 'main',
+        hostId: 'local',
+        isMainWorktree: true,
+        selector: 'id:repo-m::/work/MooeTool'
+      },
+      preparedTaskWorktree: {
+        worktreeId: 'repo-m::/work/MooeTool-cal',
+        selector: 'id:repo-m::/work/MooeTool-cal',
+        branch: 'task/fix-calibration-x',
+        path: '/work/MooeTool-cal',
+        name: 'fix-calibration-x'
+      }
+    })
+    assert.match(singleOpBody, /- Base SHA: 2b2e9a0ccdef56d1e0d16d2c31eda2fe7c7355b9/)
+    assert.match(
+      singleOpBody,
+      /- Pre-created task worktree: id:repo-m::\/work\/MooeTool-cal \(branch: task\/fix-calibration-x, path: \/work\/MooeTool-cal, owner: project \/ botOwner=null\)/
+    )
+    assert.match(singleOpBody, /NEVER call `orca worktree create`/)
+    assert.match(singleOpBody, /orca orchestration worker-start --worktree "id:repo-m::\/work\/MooeTool-cal"/)
+
+    const multiOpBody = buildHandoffBody({
+      mode: 'op',
+      requirement: 'Fix calibration X',
+      projectName: 'MooeTool',
+      multiLine: true,
+      agents: ['claude', 'codex'],
+      strategy: 'temp-branch',
+      masterWorkspace: {
+        id: 'repo-m::/work/MooeTool',
+        kind: 'worktree',
+        name: 'main',
+        project: 'MooeTool',
+        projectId: 'repo-m',
+        path: '/work/MooeTool',
+        branch: 'main',
+        hostId: 'local',
+        isMainWorktree: true,
+        selector: 'id:repo-m::/work/MooeTool'
+      },
+      preparedTaskWorktree: {
+        worktreeId: 'repo-m::/work/MooeTool-cal',
+        selector: 'id:repo-m::/work/MooeTool-cal',
+        branch: 'task/fix-calibration-x',
+        path: '/work/MooeTool-cal',
+        name: 'fix-calibration-x'
+      },
+      preparedCandidates: [
+        {
+          worktreeId: 'repo-m::/work/MooeTool-cal-c1',
+          selector: 'id:repo-m::/work/MooeTool-cal-c1',
+          branch: 'ml/fix-calibration-x/claude-1',
+          path: '/work/MooeTool-cal-c1',
+          name: 'fix-calibration-x · claude-1',
+          agent: 'claude'
+        },
+        {
+          worktreeId: 'repo-m::/work/MooeTool-cal-c2',
+          selector: 'id:repo-m::/work/MooeTool-cal-c2',
+          branch: 'ml/fix-calibration-x/codex-2',
+          path: '/work/MooeTool-cal-c2',
+          name: 'fix-calibration-x · codex-2',
+          agent: 'codex'
+        }
+      ]
+    })
+    assert.match(multiOpBody, /- Pre-created candidate worktrees \(owner: project \/ botOwner=null\):/)
+    assert.match(multiOpBody, /id:repo-m::\/work\/MooeTool-cal-c1/)
+    assert.match(multiOpBody, /id:repo-m::\/work\/MooeTool-cal-c2/)
+    assert.match(multiOpBody, /NEVER call `orca worktree create`/)
+  })
 })

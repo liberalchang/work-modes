@@ -51,26 +51,47 @@ If required arguments are missing (for example `/work` with no arguments, or `/w
 
 Detect where `/work` was invoked before doing anything else.
 
-### Entry 1: Invoked from a Project Agent Session (Pure Relay / 纯传话筒)
+### Entry 1: Invoked from a Project Agent Session (Pre-Create for `op`, Pure Relay for `take`/`quick`)
 
-When you are running inside a **Project worktree** (not a Bot home folder), act strictly as a **pure relay**:
+When you are running inside a **Project worktree** (not a Bot home folder):
 
 1. Collect context:
    - `orca worktree current --json` (capture `worktreeId`, `repoId`, `branch`, `path`, `isMainWorktree`)
-   - `git rev-parse HEAD` (base SHA) and `git status --porcelain` (dirty check)
+   - Resolve `masterWorktreeId` (`id:<repoId>::<masterPath>`) via `orca worktree ps --json` (if current is not main)
+   - `git -C <masterPath> rev-parse HEAD` (locked `baseSha`) and `git status --porcelain` (dirty check)
    - `orca bot list --json` (available Bots)
 2. Identify the target Bot:
    - If the user named a target Bot, use it.
    - Otherwise, ask the user which Bot should handle the task, listing the non-paused Bots from `orca bot list --json`.
-3. Write the structured handoff payload (see `references/commands-and-cli.md`) to a unique temp file and send it:
+3. **Mode-Specific Preparation BEFORE Relay**:
+   - **If mode is `op` (including `/work-op` and default-`op` `/work-multi`) on a Git project**:
+     Orca automatically stamps `botOwner: { how: "created" }` on any worktree created from inside a Bot session (pulling it under the Bot sidebar even if `--parent-worktree` points to the Project). Therefore, **you MUST create (or reuse an existing non-Bot-owned) project worktree(s) RIGHT HERE in the Project session before relaying to the Bot**:
+     1. Create or reuse `task/<slug>` parented to the project main worktree:
+        ```
+        orca worktree create --repo id:<repoId> --name <slug> --branch task/<slug> --base-branch <baseSha> --parent-worktree "id:<repoId>::<masterPath>" --json
+        ```
+     2. If `--multi` (and not `--pool`), also create the candidate worktrees `ml/<slug>/<agent>-<n>` right here in the Project session, parented to `task/<slug>`:
+        ```
+        orca worktree create --repo id:<repoId> --name "<slug> · <agent>-<n>" --branch ml/<slug>/<agent>-<n> --base-branch <baseSha> --parent-worktree "id:<repoId>::<taskPath>" --json
+        ```
+     3. Immediately run `orca worktree ps --json` (or inspect the create output) to verify `parentWorktreeId` / `parent.selector` is under the Project AND `bot` / `botOwner` is absent (`null`).
+     4. Include `Pre-created task worktree: id:<repoId>::<taskPath>` (and `Pre-created candidate worktrees` if `--multi`) plus `Base SHA` in the structured handoff payload so the Bot dispatches workers directly into them without calling `orca worktree create`.
+   - **If mode is `take`, `quick`, or a non-Git `folder` project**:
+     Act strictly as a **pure relay** — do **NOT** create any worktree here.
+4. Write the structured handoff payload (see `references/commands-and-cli.md`) to a unique temp file and send it:
    - `orca orchestration send --to bot:<botName> --type handoff --subject "<short title>" --body-file <tmpFile> --json`
-   - Include: `mode`, `multi`, `agents`, `pool`, `existing`/`master`, `repoId`, `masterWorktreeId`, `sourceWorktreeId`, `sourceBranch`, `baseSha`, and `requirement`.
+   - Include: `mode`, `multi`, `agents`, `pool`, `existing`/`master`, `repoId`, `masterWorktreeId`, `sourceWorktreeId`, `sourceBranch`, `baseSha`, `preparedTaskWorktree` / `preparedCandidates` (for Git `op`), and `requirement`.
    - Delete the temp file after the command finishes.
-4. Reply to the user in **exactly ONE line** and **STOP immediately**:
-   ```
-   已按 <mode> 转交给 <bot>，后续请在 <bot> 会话查看。
-   ```
-   - Do **NOT** create worktrees, launch workers, edit files, or duplicate progress reports in the project chat.
+5. Reply to the user in **exactly ONE line** and **STOP immediately**:
+   - For Git `op` (pre-created):
+     ```
+     已在项目下创建 task/<slug> 并按 op 转交给 <bot>，后续请在 <bot> 会话查看编排进度，或在项目侧边栏查看该工作树。
+     ```
+   - For `take` / `quick` / `folder`:
+     ```
+     已按 <mode> 转交给 <bot>，后续请在 <bot> 会话查看。
+     ```
+   - Do **NOT** launch workers, edit code files, or duplicate progress reports in the project chat.
 
 ### Entry 2: Invoked from a Bot Session (Direct Orchestration)
 
@@ -94,18 +115,20 @@ When you are running inside a **Bot home workspace** (or receiving a `[Work Mode
 
 ### 2. `op` — 操作员模式 (Project-Owned Tree)
 
-- Bot orchestrates, while all code worktrees remain neatly under the **Project** in Orca's sidebar.
-- Resolve the project's main worktree (`masterWorktreeId = <repoId>::<masterPath>`) from `orca worktree ps --json` or `orca worktree list --json`.
-- Create or reuse `task/<slug>` **explicitly parented to the project's main worktree**:
-  ```
-  orca worktree create --repo id:<repoId> --name <slug> --branch task/<slug> --base-branch <baseSha> --parent-worktree "id:<repoId>::<masterPath>" --json
-  ```
-- **Post-Create Lineage Verification Guardrail**: immediately after creating `task/<slug>` (or any candidate worktree) in `op` mode, run `orca worktree ps --json` and verify `parent.selector` equals the Project master (`id:<repoId>::<masterPath>`), NEVER a Bot `folder:<uuid>`. If any worktree accidentally got parented under a Bot, immediately reparent it to the Project master:
-  ```
-  orca worktree set --worktree <selector> --parent-worktree "id:<repoId>::<masterPath>" --json
-  ```
-- **Orca `botOwner` Creation Boundary**: any worktree newly created via `orca worktree create` from inside a Bot session carries `botOwner: { how: "created" }`, which `orca worktree set` does not strip — so it remains visible under the Bot sidebar even when `parentWorktreeId` points to the Project master. For true project-sidebar Operator mode, initiate from a **Project worktree** (the Work Modes panel also auto-disables `op` while focused inside a Bot view), or detach a Bot-created worktree in the Orca sidebar via right-click `父级与子级 → 移至项目`.
-- **CRITICAL PITFALL**: NEVER call `orca orchestration worker-start --worktree new-child` directly from a Bot session for Operator mode. Orca parents `new-child` under the caller (the Bot!), silently turning Operator mode into Takeover mode. Always create/target the project-parented worktree explicitly first, then dispatch workers with `--worktree <taskWorktreeSelector>` (omitting `--repo`).
+- Bot orchestrates remotely, while all code worktrees and worker chats remain neatly under the **Project** in Orca's sidebar (`botOwner: null`).
+- **Critical Architecture Rule (Project/Plugin Pre-Create, Bot Orchestrate)**:
+  - Any worktree created via `orca worktree create` from **inside a Bot session** is automatically stamped by Orca with `botOwner: { how: "created" }`. Because `botOwner` overrides `parentWorktreeId` in Orca's sidebar (and `orca worktree set` cannot clear `botOwner`), a Bot-created worktree will appear under the Bot sidebar instead of the Project sidebar.
+  - Conversely, when a worktree is created **outside** any Bot session (by the Project Agent in Entry 1, or by the Work Modes plugin worker) and the Bot dispatches into it via `orca orchestration worker-start --worktree <preCreatedSelector> --agent <agent> --spec-file <tmp>` (omitting `--repo`), Orca keeps `botOwner: null` and keeps both the worktree and the worker session under the Project tree.
+- **When a Bot receives an `op` handoff with `Pre-created task worktree` (standard path)**:
+  1. **NEVER call `orca worktree create` or `orca orchestration worker-start --worktree new-child`** from inside the Bot session.
+  2. Dispatch worker(s) directly into the pre-created project worktree selector(s) (`Pre-created task worktree` for single-line, or `Pre-created candidate worktrees` for `--multi`) using `--worktree <selector>` and omitting `--repo`.
+  3. Verify via `orca worktree ps --json` that the target worktree has `bot: null` and `parent.selector` under the Project master (`id:<repoId>::<masterPath>`), NEVER a Bot `folder:<uuid>`.
+- **When `op` is invoked directly inside a Bot session WITHOUT a pre-created project worktree**:
+  - Do **NOT** silently create a Bot-owned worktree and pretend it is true project-sidebar `op`.
+  - Warn the user clearly about Orca's `botOwner: { how: "created" }` rule and ask them to either:
+    1. Start `/work-op` from the **Project chat** or **Work Modes plugin panel** (recommended — pre-creates `task/<slug>` with `botOwner: null`),
+    2. Reuse an **existing** non-Bot-owned project worktree they specify, or
+    3. Switch to `take` mode (or proceed knowing they will need sidebar right-click `父级与子级 → 移至项目` to detach `botOwner`).
 - **Expected Trade-off**: In `op` mode, the Bot chat's right-hand file panel shows the Bot's own folder, NOT the project's source files. Inform the user to open the project worktree when inspecting code files directly.
 
 ### 3. `take` — 移交模式 (Bot-Owned Tree with Safe Return)

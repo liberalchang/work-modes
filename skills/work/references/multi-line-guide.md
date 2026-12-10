@@ -23,8 +23,8 @@ Multi-line mode (`--multi`, or the `/work-multi` shortcut) runs two or more codi
 1. **Lock `base_sha`**:
    - Run `git -C <masterPath> rev-parse HEAD` and record the exact SHA. Every candidate starts from this identical commit.
 2. **Create integration worktree `task/<slug>`**:
-   - In `op` mode: `--parent-worktree "id:<repoId>::<masterPath>"`.
-   - In `take` mode: `--parent-worktree current`.
+   - In `op` mode: **pre-create in the Project session or Work Modes plugin worker** (outside any Bot session, so `botOwner: null`) with `--parent-worktree "id:<repoId>::<masterPath>"`.
+   - In `take` mode: Bot creates with `--parent-worktree current`.
    - Use `--branch task/<slug> --base-branch <base_sha>`.
 3. **Create candidate worktrees**:
    - For each `(agent, index)` (1-based, e.g. `claude-1`, `codex-2`):
@@ -32,6 +32,7 @@ Multi-line mode (`--multi`, or the `/work-multi` shortcut) runs two or more codi
      - Display name: `<slug> · <agent>-<index>`
      - Parent: `--parent-worktree "id:<repoId>::<taskPath>"`
      - Base: `--base-branch <base_sha>`
+   - In `op` mode, pre-create these candidate worktrees in the Project session / plugin worker as well, then pass their selectors to the Bot so the Bot only calls `orca orchestration worker-start --worktree <candidateSelector>` (omitting `--repo`) without ever calling `orca worktree create`.
 4. **Dispatch verbatim identical brief** (see Section 3 below) via `--spec-file`.
 5. **Wait for all candidates to settle**:
    - Each candidate runs build/tests and commits locally on its own branch.

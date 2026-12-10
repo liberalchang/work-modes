@@ -10,6 +10,7 @@ import {
   discoverTakeoversFromWorktrees,
   enrichBotsWithHomes,
   parseBotList,
+  parseCreatedWorktree,
   parseInstalledAgents,
   parseWorktreePs,
   resolveOrcaCliCommand,
@@ -304,6 +305,28 @@ describe('worker handlers, commands, events, and skill sync', () => {
           exitCode: 0
         }
       }
+      if (args[0] === 'worktree' && args[1] === 'create') {
+        const branchIdx = args.indexOf('--branch')
+        const nameIdx = args.indexOf('--name')
+        const branch = branchIdx >= 0 ? args[branchIdx + 1] : 'task/created'
+        const name = nameIdx >= 0 ? args[nameIdx + 1] : 'created'
+        const slugPath = branch.replace(/[^a-zA-Z0-9_-]+/g, '-')
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worktree: {
+                id: `repo-1::/work/${slugPath}`,
+                path: `/work/${slugPath}`,
+                branch: `refs/heads/${branch}`,
+                displayName: name
+              }
+            }
+          }),
+          stderr: '',
+          exitCode: 0
+        }
+      }
       if (args[0] === 'orchestration' && args[1] === 'send') {
         return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
       }
@@ -386,7 +409,7 @@ describe('worker handlers, commands, events, and skill sync', () => {
     assert.equal(folderBlocked.ok, false)
     assert.match(folderBlocked.message, /Folder/)
 
-    // 3. Dispatch handoff to Bot via temp file
+    // 3. Dispatch op --multi handoff: pre-creates project-owned task & candidate worktrees BEFORE sending handoff
     const launchRes = await worker.request('work.launch', {
       mode: 'op',
       projectId: 'repo-1',
@@ -398,11 +421,29 @@ describe('worker handlers, commands, events, and skill sync', () => {
       dispatchTarget: 'bot'
     })
     assert.equal(launchRes.ok, true)
+    assert.equal(launchRes.taskWorktreeId, 'repo-1::/work/task-add-metrics-endpoint')
+    assert.equal(launchRes.taskWorktreeSelector, 'id:repo-1::/work/task-add-metrics-endpoint')
+    assert.equal(launchRes.preparedCandidates?.length, 2)
+
+    const createCalls = cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create')
+    assert.equal(createCalls.length, 3)
+    // First create: task/<slug> parented to project master
+    assert.ok(createCalls[0].args.includes('task/add-metrics-endpoint'))
+    assert.ok(createCalls[0].args.includes('id:repo-1::/work/demo'))
+    // Next creates: ml/<slug>/* candidates parented to task/<slug>
+    assert.ok(createCalls[1].args.includes('ml/add-metrics-endpoint/claude-1'))
+    assert.ok(createCalls[1].args.includes('id:repo-1::/work/task-add-metrics-endpoint'))
+    assert.ok(createCalls[2].args.includes('ml/add-metrics-endpoint/codex-2'))
+    assert.ok(createCalls[2].args.includes('id:repo-1::/work/task-add-metrics-endpoint'))
+
     const sendCall = cliCalls.find((c) => c.args[0] === 'orchestration' && c.args[1] === 'send')
     assert.ok(sendCall)
     assert.ok(sendCall.args.includes('bot:chief'))
     assert.match(sendCall.bodyFileContent ?? '', /\[Work Modes Dispatch\]/)
     assert.match(sendCall.bodyFileContent ?? '', /Add metrics endpoint/)
+    assert.match(sendCall.bodyFileContent ?? '', /Pre-created task worktree: id:repo-1::\/work\/task-add-metrics-endpoint/)
+    assert.match(sendCall.bodyFileContent ?? '', /Pre-created candidate worktrees/)
+    assert.match(sendCall.bodyFileContent ?? '', /NEVER call `orca worktree create`/)
     // Temp file must be deleted after CLI call
     const tmpPath = sendCall.args[sendCall.args.indexOf('--body-file') + 1]
     assert.equal(fs.existsSync(tmpPath), false)
@@ -1624,6 +1665,309 @@ describe('worker handlers, commands, events, and skill sync', () => {
     assert.equal(batchClearedRes.ok, true)
     assert.equal(batchClearedRes.stillBotOwnedCount, 0)
     assert.equal(batchClearedRes.message.includes('父级与子级 → 移至项目'), false)
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('parseCreatedWorktree parses project-owned and botOwner responses', () => {
+    const clean = parseCreatedWorktree(
+      JSON.stringify({
+        ok: true,
+        result: {
+          worktree: {
+            id: 'repo-1::C:/work/demo/task-a',
+            path: 'C:/work/demo/task-a',
+            branch: 'refs/heads/task/task-a',
+            displayName: 'task-a'
+          }
+        }
+      })
+    )
+    assert.ok(clean)
+    assert.equal(clean.worktreeId, 'repo-1::C:/work/demo/task-a')
+    assert.equal(clean.selector, 'id:repo-1::C:/work/demo/task-a')
+    assert.equal(clean.branch, 'task/task-a')
+    assert.equal(clean.bot, null)
+
+    const botOwned = parseCreatedWorktree(
+      JSON.stringify({
+        ok: true,
+        result: {
+          worktree: {
+            id: 'repo-1::C:/work/demo/task-b',
+            path: 'C:/work/demo/task-b',
+            branch: 'refs/heads/task/task-b',
+            displayName: 'task-b',
+            botOwner: { botId: 'bot-1', how: 'created' }
+          }
+        }
+      })
+    )
+    assert.ok(botOwned)
+    assert.equal(botOwned.bot, 'bot-1')
+  })
+
+  test('op mode pre-creation reuses project-owned worktree, skips Bot-owned worktree, aborts on error, and does not run in take/folder mode', async () => {
+    const fakeHome = makeTempDir('wm-op-precreate-home-')
+    let createMode: 'ok' | 'fail' | 'bot-owned' = 'ok'
+    const cliCalls: { args: readonly string[]; bodyFileContent?: string }[] = []
+
+    const psWithExisting = JSON.stringify({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: 'folder-workspace',
+            worktreeId: 'folder:bot-home-1',
+            repoId: 'folder-workspace:bots',
+            repo: 'Bots',
+            path: '/home/user/.orca/bots/chief-home',
+            branch: '',
+            isMainWorktree: false,
+            bot: 'chief',
+            botHome: true,
+            parentWorktreeId: null,
+            childWorktreeIds: [],
+            displayName: 'chief',
+            address: { worktree: 'folder:bot-home-1' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo',
+            branch: 'refs/heads/main',
+            isMainWorktree: true,
+            parentWorktreeId: null,
+            childWorktreeIds: ['repo-1::/work/demo-reuse'],
+            displayName: 'main',
+            address: { worktree: 'id:repo-1::/work/demo' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-reuse',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-reuse',
+            branch: 'refs/heads/task/reuse-existing',
+            isMainWorktree: false,
+            parentWorktreeId: 'repo-1::/work/demo',
+            childWorktreeIds: [],
+            displayName: 'reuse-existing',
+            address: { worktree: 'id:repo-1::/work/demo-reuse' }
+          },
+          {
+            workspaceKind: 'git',
+            worktreeId: 'repo-1::/work/demo-bot-conflict',
+            repoId: 'repo-1',
+            repo: 'demo',
+            path: '/work/demo-bot-conflict',
+            branch: 'refs/heads/task/bot-conflict',
+            isMainWorktree: false,
+            bot: 'chief',
+            parentWorktreeId: 'repo-1::/work/demo',
+            childWorktreeIds: [],
+            displayName: 'bot-conflict',
+            address: { worktree: 'id:repo-1::/work/demo-bot-conflict' }
+          }
+        ]
+      }
+    })
+
+    const cliRunner: CliRunner = async (args) => {
+      let bodyFileContent: string | undefined
+      const bodyIdx = args.indexOf('--body-file')
+      if (bodyIdx >= 0 && args[bodyIdx + 1]) {
+        bodyFileContent = fs.readFileSync(args[bodyIdx + 1], 'utf8')
+      }
+      cliCalls.push({ args, bodyFileContent })
+
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { stdout: SAMPLE_BOT_LIST_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { stdout: SAMPLE_AGENTS_JSON, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'ps') {
+        return { stdout: psWithExisting, stderr: '', exitCode: 0 }
+      }
+      if (args[0] === 'worktree' && args[1] === 'create') {
+        if (createMode === 'fail') {
+          return { stdout: '', stderr: 'branch creation error', exitCode: 1 }
+        }
+        const branchIdx = args.indexOf('--branch')
+        const branch = branchIdx >= 0 ? args[branchIdx + 1] : 'task/fresh'
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worktree: {
+                id: 'repo-1::/work/demo-fresh',
+                path: '/work/demo-fresh',
+                branch: `refs/heads/${branch}`,
+                displayName: 'fresh',
+                ...(createMode === 'bot-owned'
+                  ? { botOwner: { botId: 'bot-1', how: 'created' } }
+                  : {})
+              }
+            }
+          }),
+          stderr: '',
+          exitCode: 0
+        }
+      }
+      return { stdout: '{"ok":true}', stderr: '', exitCode: 0 }
+    }
+
+    const host = mockHost({
+      settings: {
+        defaultBot: 'chief',
+        defaultMultiAgents: 'claude,codex',
+        multiLineStrategy: 'temp-branch',
+        autoRemoveCandidateWorktrees: true,
+        skillSyncTargets: 'agents,claude'
+      },
+      results: {
+        'project.list': {
+          projects: [
+            { id: 'repo-1', name: 'demo', kind: 'git', hostId: 'local', path: '/work/demo' },
+            { id: 'folder-1', name: 'docs', kind: 'folder', hostId: 'local', path: '/work/docs' }
+          ],
+          truncated: false
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-main',
+              kind: 'worktree',
+              name: 'main',
+              project: 'demo',
+              projectId: 'repo-1',
+              path: '/work/demo',
+              branch: 'main',
+              hostId: 'local'
+            }
+          ],
+          truncated: false
+        },
+        'workspace.readContext': {
+          workspaceId: 'ws-main',
+          branch: 'main',
+          displayName: 'main',
+          terminals: []
+        },
+        'notifications.show': { delivered: true },
+        'statusBar.update': { ok: true }
+      }
+    })
+
+    const skillSync = createSkillSyncService({ homeDir: fakeHome, includeDiskBots: false })
+    const testMain = {
+      default: async (orca: OrcaWorkerApi) => {
+        const controller = createWorker(orca, {
+          cliRunner,
+          skillSync,
+          resolveHeadSha: async () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        })
+        await controller.refreshState({ queryCli: false, broadcast: false })
+      }
+    }
+    const worker = await mountWorker(testMain, { host })
+
+    // 1. Reuses existing project-owned task/reuse-existing without calling worktree create
+    const reuseRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Reuse Existing',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(reuseRes.ok, true)
+    assert.equal(reuseRes.taskWorktreeId, 'repo-1::/work/demo-reuse')
+    assert.equal(
+      cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create').length,
+      0
+    )
+
+    // 2. Does NOT reuse a Bot-owned worktree with matching slug — calls worktree create instead
+    const botConflictRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Bot Conflict',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(botConflictRes.ok, true)
+    assert.equal(botConflictRes.taskWorktreeId, 'repo-1::/work/demo-fresh')
+    const createCall = cliCalls.find((c) => c.args[0] === 'worktree' && c.args[1] === 'create')
+    assert.ok(createCall)
+    assert.ok(createCall.args.includes('--base-branch'))
+    assert.ok(createCall.args.includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'))
+
+    // 3. Aborts op dispatch without sending handoff if worktree create fails
+    const sendsBeforeFail = cliCalls.filter((c) => c.args[0] === 'orchestration' && c.args[1] === 'send').length
+    createMode = 'fail'
+    const failRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Will Fail',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(failRes.ok, false)
+    assert.match(failRes.message, /botOwner/)
+    assert.equal(
+      cliCalls.filter((c) => c.args[0] === 'orchestration' && c.args[1] === 'send').length,
+      sendsBeforeFail
+    )
+
+    // 4. Aborts op dispatch if created worktree unexpectedly carries botOwner
+    createMode = 'bot-owned'
+    const botOwnedRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Unexpected Bot Owner',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(botOwnedRes.ok, false)
+    assert.match(botOwnedRes.message, /botOwner/)
+    assert.equal(
+      cliCalls.filter((c) => c.args[0] === 'orchestration' && c.args[1] === 'send').length,
+      sendsBeforeFail
+    )
+
+    // 5. take mode and folder op mode do NOT call worktree create
+    createMode = 'ok'
+    const createsBeforeTake = cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create').length
+    const takeRes = await worker.request('work.launch', {
+      mode: 'take',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Bot owned task',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(takeRes.ok, true)
+    const folderOpRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'folder-1',
+      projectName: 'docs',
+      requirement: 'Folder task',
+      botName: 'chief',
+      dispatchTarget: 'bot'
+    })
+    assert.equal(folderOpRes.ok, true)
+    assert.equal(
+      cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create').length,
+      createsBeforeTake
+    )
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

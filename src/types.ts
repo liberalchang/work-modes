@@ -104,6 +104,16 @@ export type LaunchPayload = {
   dispatchTarget?: DispatchTarget
 }
 
+export type PreparedWorktreeInfo = {
+  worktreeId: string
+  selector: string
+  branch: string
+  path: string
+  name: string
+  agent?: string
+  reused?: boolean
+}
+
 export type LaunchResult = {
   ok: boolean
   command: string
@@ -111,6 +121,9 @@ export type LaunchResult = {
   message: string
   targetBot?: string | null
   terminalId?: string | null
+  taskWorktreeId?: string | null
+  taskWorktreeSelector?: string | null
+  preparedCandidates?: PreparedWorktreeInfo[]
 }
 
 export type BootstrapState = {

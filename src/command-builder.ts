@@ -1,4 +1,4 @@
-import type { LaunchPayload, ProjectSummary, WorkspaceSummary } from './types'
+import type { LaunchPayload, PreparedWorktreeInfo, ProjectSummary, WorkspaceSummary } from './types'
 
 function quoteArg(value: string): string {
   const trimmed = value.trim()
@@ -108,6 +108,9 @@ export type HandoffContext = LaunchPayload & {
   sourceWorkspace?: WorkspaceSummary | null
   masterWorkspace?: WorkspaceSummary | null
   existingWorkspace?: WorkspaceSummary | null
+  baseSha?: string | null
+  preparedTaskWorktree?: PreparedWorktreeInfo | null
+  preparedCandidates?: PreparedWorktreeInfo[]
 }
 
 /**
@@ -148,6 +151,23 @@ export function buildHandoffBody(input: HandoffContext): string {
         `- Source worktree: ${input.sourceWorkspace.selector ?? `id:${input.sourceWorkspace.id}`} (branch: ${input.sourceWorkspace.branch ?? 'unknown'})`
       )
     }
+    if (input.baseSha) {
+      lines.push(`- Base SHA: ${input.baseSha}`)
+    }
+    if (input.preparedTaskWorktree) {
+      const wt = input.preparedTaskWorktree
+      lines.push(
+        `- Pre-created task worktree: ${wt.selector} (branch: ${wt.branch}, path: ${wt.path}, owner: project / botOwner=null${wt.reused ? ', reused' : ''})`
+      )
+    }
+    if (input.preparedCandidates && input.preparedCandidates.length > 0) {
+      lines.push('- Pre-created candidate worktrees (owner: project / botOwner=null):')
+      for (const candidate of input.preparedCandidates) {
+        lines.push(
+          `  - ${candidate.name}: ${candidate.selector} (branch: ${candidate.branch}, path: ${candidate.path}${candidate.reused ? ', reused' : ''})`
+        )
+      }
+    }
   }
 
   if (input.mode === 'take') {
@@ -186,20 +206,44 @@ export function buildHandoffBody(input: HandoffContext): string {
     const masterSelector = input.masterWorkspace
       ? (input.masterWorkspace.selector ?? `id:${input.masterWorkspace.id}`)
       : 'id:<repoId>::<masterPath>'
-    lines.push(
-      `1. Keep all worktrees under the Project sidebar tree (parent explicitly to master \`${masterSelector}\`, NEVER \`worker-start --worktree new-child\` directly from a Bot session).`
-    )
-    if (input.multiLine) {
+    if (input.preparedTaskWorktree) {
+      const taskWt = input.preparedTaskWorktree
       lines.push(
-        `2. Run multi-line (${strategy}) with verbatim identical briefs for [${agents.join(', ') || 'claude, codex'}], compare diffs vs base SHA, merge into \`task/${slug}\`, and re-test.`
+        `1. Project-owned task worktree \`${taskWt.selector}\` (\`${taskWt.branch}\`) is ALREADY pre-created outside any Bot session (\`botOwner: null\`). **NEVER call \`orca worktree create\` or \`worker-start --worktree new-child\`** from inside a Bot session (doing so stamps \`botOwner\` and moves the worktree under the Bot sidebar).`
       )
+      if (input.multiLine && input.preparedCandidates && input.preparedCandidates.length > 0) {
+        lines.push(
+          `2. Dispatch verbatim identical briefs via \`orca orchestration worker-start --worktree <candidateSelector> --agent <agent> --spec-file <tmp>\` (omit \`--repo\`) to each pre-created candidate worktree above, compare diffs vs base SHA, merge the winner into \`${taskWt.branch}\` (\`${taskWt.selector}\`), and re-test.`
+        )
+      } else if (input.multiLine) {
+        lines.push(
+          `2. Run multi-line (${strategy}) with verbatim identical briefs for [${agents.join(', ') || 'claude, codex'}] against existing project-owned worktrees (do not create new worktrees from the Bot session), compare diffs vs base SHA, merge into \`${taskWt.branch}\`, and re-test.`
+        )
+      } else {
+        lines.push(
+          `2. Dispatch worker(s) directly into the pre-created project worktree via \`orca orchestration worker-start --worktree "${taskWt.selector}" --agent <agent> --spec-file <tmp>\` (omit \`--repo\`).`
+        )
+      }
+      lines.push(
+        `3. Verify via \`orca worktree ps --json\` that \`${taskWt.selector}\` remains under the Project (\`bot: null\`) with \`parent.selector\` equal to \`${masterSelector}\` (NEVER a Bot \`folder:<uuid>\`).`
+      )
+      lines.push('4. Track status in a Bot Item and summarize results with verification evidence.')
     } else {
-      lines.push(`2. Create/reuse \`task/${slug}\` parented to the project master and execute the task.`)
+      lines.push(
+        `1. Keep all worktrees under the Project sidebar tree (parent explicitly to master \`${masterSelector}\`, NEVER \`worker-start --worktree new-child\` directly from a Bot session; note that calling \`orca worktree create\` inside a Bot session stamps \`botOwner\` and places it under the Bot sidebar).`
+      )
+      if (input.multiLine) {
+        lines.push(
+          `2. Run multi-line (${strategy}) with verbatim identical briefs for [${agents.join(', ') || 'claude, codex'}], compare diffs vs base SHA, merge into \`task/${slug}\`, and re-test.`
+        )
+      } else {
+        lines.push(`2. Create/reuse \`task/${slug}\` parented to the project master and execute the task.`)
+      }
+      lines.push(
+        `3. Immediately after creating \`task/${slug}\` (or any candidate worktree), run \`orca worktree ps --json\` and verify \`parent.selector\` equals \`${masterSelector}\` (NEVER a Bot \`folder:<uuid>\`). If any worktree was parented under a Bot, immediately reparent it via \`orca worktree set --worktree <selector> --parent-worktree "${masterSelector}"\`.`
+      )
+      lines.push('4. Track status in a Bot Item and summarize results with verification evidence.')
     }
-    lines.push(
-      `3. Immediately after creating \`task/${slug}\` (or any candidate worktree), run \`orca worktree ps --json\` and verify \`parent.selector\` equals \`${masterSelector}\` (NEVER a Bot \`folder:<uuid>\`). If any worktree was parented under a Bot, immediately reparent it via \`orca worktree set --worktree <selector> --parent-worktree "${masterSelector}"\`.`
-    )
-    lines.push('4. Track status in a Bot Item and summarize results with verification evidence.')
   } else {
     lines.push(
       '1. Record `originParentWorktreeId`, `repoId`, `baseSha`, and `taskWorktreeId` in a Bot Item before reparenting.'
