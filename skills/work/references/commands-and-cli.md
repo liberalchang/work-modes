@@ -140,7 +140,7 @@ Multiline task briefs, quotes, backticks, and `$` signs frequently break when pa
 
 | Scenario | Correct Flag | Pitfall to Avoid |
 | --- | --- | --- |
-| Operator (`op`) task worktree | Pre-create from **Project session** or **plugin worker** with `--parent-worktree "id:<repoId>::<masterPath>"`, verify `bot: null`, then let Bot call `worker-start --worktree <selector>` | Do NOT run `orca worktree create` or `worker-start --worktree new-child` from inside a Bot session — Orca stamps `botOwner: { how: "created" }` which overrides `parentWorktreeId` in the sidebar and cannot be stripped by `worktree set`. |
+| Operator (`op`) task worktree | Create from **Project session** (coordinating locally when no `@Bot` is named, or pre-creating before handing off to `@Bot`) or **plugin worker** with `--parent-worktree "id:<repoId>::<masterPath>"`, verify `bot: null`, then call `worker-start --worktree <selector>` | Do NOT run `orca worktree create` or `worker-start --worktree new-child` from inside a Bot session — Orca stamps `botOwner: { how: "created" }` which overrides `parentWorktreeId` in the sidebar and cannot be stripped by `worktree set`. |
 | Takeover (`take`) task worktree created by a Bot | `--parent-worktree current` (or `folder:<botFolderId>`) | Always record `originParentWorktreeId` before reparenting so `/work-return` (`/work return`) restores exact lineage. |
 | Multi-line candidate worktree (`ml/<slug>/*`) | `--parent-worktree "id:<repoId>::<taskPath>"` | Never parent candidates directly under the Bot if `task/<slug>` exists; parenting under `task/<slug>` keeps cascade return clean. |
 | Returning `--master` or previously unparented worktree | `--no-parent` | Passing an empty `--parent-worktree ""` fails validation; use `--no-parent`. |

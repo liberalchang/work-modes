@@ -464,15 +464,18 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
     const agents = normalizeAgentList(
       input.agents && input.agents.length > 0 ? input.agents : settings.defaultMultiAgents
     )
+    const dispatchTarget = input.dispatchTarget ?? 'bot'
     const normalizedInput: LaunchPayload = {
       ...input,
       requirement,
       agents: input.multiLine ? agents : [],
-      strategy: input.strategy ?? settings.multiLineStrategy
+      strategy: input.strategy ?? settings.multiLineStrategy,
+      dispatchTarget,
+      localCoordinator:
+        input.mode === 'op' && (input.localCoordinator === true || dispatchTarget === 'active-terminal')
     }
 
     const command = buildWorkCommand(normalizedInput)
-    const dispatchTarget = input.dispatchTarget ?? 'bot'
 
     // Validate folder project guard for take / multi-line
     let project: ProjectSummary | null = null
@@ -610,7 +613,10 @@ export function createWorker(orca: OrcaWorkerApi, deps: WorkerDeps = {}): {
         command,
         dispatchTarget,
         terminalId,
-        message: `已将命令发送到终端 (${terminalId})。`
+        message:
+          normalizedInput.mode === 'op'
+            ? `已将本地协调命令（--local）发送到当前终端 (${terminalId})，由当前项目会话直接协调执行。`
+            : `已将命令发送到终端 (${terminalId})。`
       }
     }
 

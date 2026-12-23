@@ -53,6 +53,18 @@ describe('command-builder', () => {
 
     assert.equal(
       buildWorkCommand({
+        mode: 'op',
+        projectName: 'demo-app',
+        requirement: 'Local multi comparison',
+        multiLine: true,
+        agents: ['claude', 'codex'],
+        localCoordinator: true
+      }),
+      '/work op demo-app "Local multi comparison" --multi --agents claude,codex --local'
+    )
+
+    assert.equal(
+      buildWorkCommand({
         mode: 'take',
         projectName: 'my project',
         requirement: 'Refactor sidebar',

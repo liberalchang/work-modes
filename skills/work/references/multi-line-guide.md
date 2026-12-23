@@ -32,7 +32,7 @@ Multi-line mode (`--multi`, or the `/work-multi` shortcut) runs two or more codi
      - Display name: `<slug> · <agent>-<index>`
      - Parent: `--parent-worktree "id:<repoId>::<taskPath>"`
      - Base: `--base-branch <base_sha>`
-   - In `op` mode, pre-create these candidate worktrees in the Project session / plugin worker as well, then pass their selectors to the Bot so the Bot only calls `orca orchestration worker-start --worktree <candidateSelector>` (omitting `--repo`) without ever calling `orca worktree create`.
+   - In `op` mode, create these candidate worktrees in the Project session (coordinating locally right here if no `@Bot` was specified, or handing off the pre-created selectors when `@Bot` was named) or in the plugin worker, so every worker is started via `orca orchestration worker-start --worktree <candidateSelector>` (omitting `--repo`) without a Bot ever calling `orca worktree create`.
 4. **Dispatch verbatim identical brief** (see Section 3 below) via `--spec-file`.
 5. **Wait for all candidates to settle**:
    - Each candidate runs build/tests and commits locally on its own branch.

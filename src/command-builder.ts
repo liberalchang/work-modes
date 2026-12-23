@@ -90,6 +90,10 @@ export function buildWorkCommand(input: LaunchPayload): string {
     }
   }
 
+  if (input.mode === 'op' && input.localCoordinator === true) {
+    parts.push('--local')
+  }
+
   if (input.mode === 'take' && input.takeoverTarget === 'master') {
     parts.push('--master')
   } else if (input.mode === 'take' && input.takeoverTarget === 'existing') {

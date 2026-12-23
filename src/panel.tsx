@@ -195,7 +195,8 @@ const launchPayloadAtom = derived<LaunchPayload>(() => {
     existingWorktreeId: isExisting ? (existingWt?.id ?? rawTakeoverTarget) : null,
     existingWorktreeLabel: isExisting ? (existingWt?.branch || existingWt?.name || rawTakeoverTarget) : null,
     botName: read(dispatchTargetAtom) === 'bot' ? (read(selectedBotAtom) || null) : null,
-    dispatchTarget: read(dispatchTargetAtom)
+    dispatchTarget: read(dispatchTargetAtom),
+    localCoordinator: mode === 'op' && read(dispatchTargetAtom) === 'active-terminal'
   }
 })
 
@@ -476,9 +477,9 @@ export function setup(ctx: PanelContext): void {
 
 const WORK_COMMAND_CHEATSHEET = [
   '/work quick <任务>                                  # 快捷直办（Bot 工作区）/ 交互向导',
-  '/work-op [项目] <需求> [--multi] [--agents a,b]     # 操作员（保留在项目侧栏树）',
-  '/work-take [项目] <需求> [--existing|--master]      # 移交（暂挂 Bot 下，可归还）',
-  '/work-multi [项目] <需求> [--agents a,b] [--pool]   # 多线开发（并行对比择优合并）',
+  '/work-op [@Bot] [项目] <需求> [--multi] [--local]   # 操作员（不写 @Bot 默认当前会话协调）',
+  '/work-take [@Bot] [项目] <需求> [--existing|--master] # 移交（暂挂 Bot 下，可归还）',
+  '/work-multi [@Bot] [项目] <需求> [--agents a,b]     # 多线开发（不写 @Bot 默认当前会话协调）',
   '/work-return [工作区]                               # 归还移交工作区到原项目',
   '/work status                                        # 查看移交与多线状态'
 ].join('\n')
@@ -565,7 +566,7 @@ function LauncherTab() {
             disabled: isFocusedInBot,
             description: isFocusedInBot
               ? '当前在 Bot 视图下已禁用（Bot 新建工作树会固定归属 Bot）；请切换到项目工作区使用，或改用「移交 / 快捷直办」'
-              : 'Bot 负责编排，代码工作区留在项目侧栏树下'
+              : '代码工作区留在项目侧栏树下，可由当前会话直接协调或交由 Bot 编排'
           },
           {
             value: 'take',
@@ -679,7 +680,10 @@ function LauncherTab() {
         onChange={(value) => set(dispatchTargetAtom, value as DispatchTarget)}
         options={[
           { value: 'bot', label: '派发给 Bot (handoff)' },
-          { value: 'active-terminal', label: '注入 /work 到当前终端' }
+          {
+            value: 'active-terminal',
+            label: mode === 'op' ? '当前会话本地协调 (--local)' : '注入 /work 到当前终端'
+          }
         ]}
       />
 
@@ -694,7 +698,9 @@ function LauncherTab() {
         />
       ) : (
         <Text muted size="xs">
-          当前终端：{read(activeTerminalIdAtom) ?? '未检测到聚焦终端'}
+          {mode === 'op'
+            ? `无需 Bot，直接注入 --local 到当前终端由项目会话协调：${read(activeTerminalIdAtom) ?? '未检测到聚焦终端'}`
+            : `当前终端：${read(activeTerminalIdAtom) ?? '未检测到聚焦终端'}`}
         </Text>
       )}
 

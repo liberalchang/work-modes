@@ -102,6 +102,7 @@ export type LaunchPayload = {
   existingWorktreeLabel?: string | null
   botName?: string | null
   dispatchTarget?: DispatchTarget
+  localCoordinator?: boolean
 }
 
 export type PreparedWorktreeInfo = {

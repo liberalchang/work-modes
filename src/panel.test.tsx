@@ -943,4 +943,60 @@ describe('WorkModesPanel', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+
+  test('supports local project-session coordination (--local) in op mode without requiring a Bot', async () => {
+    const launched: LaunchPayload[] = []
+    const host = mockHost({
+      requests: {
+        'work.bootstrap': () =>
+          makeBootstrap({
+            bots: [],
+            settings: {
+              defaultBot: '',
+              defaultMultiAgents: 'claude,codex',
+              multiLineStrategy: 'temp-branch',
+              autoRemoveCandidateWorktrees: true,
+              skillSyncTargets: 'agents,claude'
+            }
+          }),
+        'work.launch': (input): LaunchResult => {
+          launched.push(input)
+          return {
+            ok: true,
+            command: '/work op demo-app "Compare cache designs" --multi --agents claude,codex --local',
+            dispatchTarget: 'active-terminal',
+            terminalId: 'term-42',
+            message: '已将本地协调命令（--local）发送到当前终端 (term-42)，由当前项目会话直接协调执行。'
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    await panel.select({ label: '工作模式' }, 'op')
+    await panel.toggle({ label: '启用多线开发 (--multi)' })
+    await panel.select({ label: '派发方式' }, 'active-terminal')
+    await panel.type({ label: '任务需求' }, 'Compare cache designs', { replace: true })
+
+    assert.ok(panel.find({ type: 'Text', text: /无需 Bot，直接注入 --local 到当前终端/ }))
+    const codeBlock = panel.find({ type: 'Code' })
+    assert.equal(
+      codeBlock?.text,
+      '/work op demo-app "Compare cache designs" --multi --agents claude,codex --local'
+    )
+
+    const launchBtn = panel.find({ role: 'button', text: '启动工作模式' })
+    assert.equal(launchBtn?.disabled, false)
+
+    await panel.press({ role: 'button', text: '启动工作模式' })
+    assert.equal(launched.length, 1)
+    assert.equal(launched[0].mode, 'op')
+    assert.equal(launched[0].dispatchTarget, 'active-terminal')
+    assert.equal(launched[0].localCoordinator, true)
+    assert.equal(launched[0].botName, null)
+    assert.ok(panel.find({ text: /本地协调命令（--local）/ }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
 })

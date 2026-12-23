@@ -448,7 +448,7 @@ describe('worker handlers, commands, events, and skill sync', () => {
     const tmpPath = sendCall.args[sendCall.args.indexOf('--body-file') + 1]
     assert.equal(fs.existsSync(tmpPath), false)
 
-    // 4. Inject command into active terminal
+    // 4. Inject command into active terminal (quick & op --local)
     const termRes = await worker.request('work.launch', {
       mode: 'quick',
       requirement: 'Draft weekly summary',
@@ -457,6 +457,28 @@ describe('worker handlers, commands, events, and skill sync', () => {
     assert.equal(termRes.ok, true)
     assert.equal(termRes.terminalId, 'term-99')
     assert.equal(host.callsOf('terminal.sendText').length, 1)
+
+    const createsBeforeLocal = cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create').length
+    const opLocalRes = await worker.request('work.launch', {
+      mode: 'op',
+      projectId: 'repo-1',
+      projectName: 'demo',
+      requirement: 'Local op multi task',
+      multiLine: true,
+      agents: ['claude', 'codex'],
+      dispatchTarget: 'active-terminal'
+    })
+    assert.equal(opLocalRes.ok, true)
+    assert.equal(opLocalRes.terminalId, 'term-99')
+    assert.match(opLocalRes.command, /--local$/)
+    assert.match(opLocalRes.message, /本地协调命令（--local）/)
+    assert.equal(
+      cliCalls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'create').length,
+      createsBeforeLocal
+    )
+    const terminalCalls = host.callsOf('terminal.sendText') as Array<{ text: string }>
+    assert.equal(terminalCalls.length, 2)
+    assert.match(terminalCalls[1].text, /--local$/)
 
     // 5. Open workspace maps path to workspace.list id
     const openRes = await worker.request('work.workspace.open', {
